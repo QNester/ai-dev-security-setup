@@ -68,6 +68,13 @@ controlled outbound proxy have not been verified on real macOS hosts; a
 host-local gateway bound only to loopback is not reachable from the guest without
 an explicit VM-reachable bind or proxy.
 
+`sandboxctl config generate` separates upstream credentials from installer
+credentials. The original provider key is written only into the generated
+LiteLLM config (mode `0600`), while Claude, Kimi, Pi, and OpenCode configs point
+at the LiteLLM gateway and read a separate gateway key from
+`~/.secrets/env`. The generated bundle contains no original key in installer
+configs or in `secrets.env.example`.
+
 `doctor --fix --yes` is the only command that installs host prerequisites. On
 Linux it runs the apt package step; on macOS it installs Lima with Homebrew when
 `limactl` is missing. UTM alone does not satisfy the automated VM lifecycle.

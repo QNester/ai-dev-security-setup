@@ -61,6 +61,7 @@ The project currently uses only the Go standard library. The permitted future
 
 ```text
 sandboxctl version [--json]
+sandboxctl config generate --tool LIST --model [ALIAS=]PROVIDER/MODEL --api-key KEY
 sandboxctl doctor [--backend native|vm|auto]
 sandboxctl doctor --fix --yes [--backend native|vm|auto]
 sandboxctl install --cli claude,opencode --backend auto --dry-run
@@ -163,6 +164,40 @@ fallback and the VM backend makes no Linux parity claim.
 Pi 1.0 (`pi.dev`) uses its managed installer and a sealed Node.js 24 runtime.
 The sandbox disables Pi's `pi.dev` version check and telemetry
 (`PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`); provider traffic is unaffected.
+
+### Gateway and installer configs
+
+`sandboxctl config generate` builds a LiteLLM config plus the selected
+installer configs. The original provider API key is written only to
+`litellm/config.yaml` (mode `0600`); installer configs point at LiteLLM and read
+the separate gateway key from the environment.
+
+```bash
+sandboxctl config generate --tool all \
+  --model sonnet=anthropic/claude-sonnet-4-5 \
+  --model haiku=anthropic/claude-haiku-4-5 \
+  --small-model haiku \
+  --api-key "$ANTHROPIC_API_KEY" \
+  --gateway http://127.0.0.1:4000/v1 \
+  --output ./sandbox-gateway
+```
+
+The output bundle contains:
+
+- `litellm/config.yaml` — upstream models and the original API key;
+- `home/.claude/settings.json`, `home/.kimi-code/config.toml`,
+  `home/.pi/agent/models.json`, `home/.pi/agent/settings.json`, and
+  `home/.config/opencode/opencode.json` plus the
+  `ai-sandbox-litellm.json` path used by `sandboxctl install` — installer
+  configs using the LiteLLM gateway and `LITELLM_API_KEY`;
+- `secrets.env.example` — the LiteLLM master/gateway keys to place in
+  `~/.secrets/env`, never the original provider key.
+
+Use `--upstream URL` for a custom upstream gateway/`api_base`, `--protocol` for
+`openai`, `openai-responses`, or `anthropic`, `--anthropic-gateway` for a
+separate Claude base URL, and `--api-key-file` to avoid shell history. For a
+Lima guest, use a VM-reachable gateway URL and `--allow-insecure-http` only when
+the endpoint is trusted and cannot use HTTPS.
 
 Doctor reports OS/architecture, privileges, init system, Bubblewrap and user
 namespaces, nftables, ACL tooling, Seatbelt's deprecated status, and Lima/UTM on

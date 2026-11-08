@@ -21,8 +21,10 @@ import (
 	"github.com/QNester/ai-dev-security-setup/internal/bootstrap"
 	"github.com/QNester/ai-dev-security-setup/internal/buildinfo"
 	"github.com/QNester/ai-dev-security-setup/internal/config"
+	"github.com/QNester/ai-dev-security-setup/internal/configgen"
 	coreruntime "github.com/QNester/ai-dev-security-setup/internal/core/runtime"
 	"github.com/QNester/ai-dev-security-setup/internal/core/shared"
+	"github.com/QNester/ai-dev-security-setup/internal/fsx"
 	"github.com/QNester/ai-dev-security-setup/internal/plan"
 	"github.com/QNester/ai-dev-security-setup/internal/platform/base"
 	"github.com/QNester/ai-dev-security-setup/internal/platform/darwin"
@@ -77,6 +79,18 @@ type vmFlags struct {
 	keepVM      bool
 }
 
+type stringListFlag []string
+
+func (s *stringListFlag) String() string { return strings.Join(*s, ",") }
+
+func (s *stringListFlag) Set(value string) error {
+	if strings.TrimSpace(value) == "" {
+		return errors.New("value must not be empty")
+	}
+	*s = append(*s, value)
+	return nil
+}
+
 func New(stdout, stderr io.Writer) *App {
 	return &App{
 		Stdout: stdout, Stderr: stderr, Stdin: os.Stdin, Getenv: os.Getenv,
@@ -112,6 +126,8 @@ func (a *App) Run(ctx context.Context, argv0 string, args []string) int {
 		return ExitOK
 	case "version", "--version":
 		err = a.runVersion(args[1:])
+	case "config":
+		err = a.runConfig(ctx, args[1:])
 	case "doctor":
 		err = a.runDoctor(ctx, args[1:])
 	case "install":
@@ -177,6 +193,222 @@ func (a *App) runVersion(args []string) error {
 	}
 	fmt.Fprintf(a.Stdout, "sandboxctl %s (%s)\n", info.Version, revision)
 	return nil
+}
+
+func (a *App) runConfig(_ context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError(errors.New("config requires the generate subcommand"))
+	}
+	switch args[0] {
+	case "generate":
+		return a.runConfigGenerate(args[1:])
+	case "help", "-h", "--help":
+		a.printUsage()
+		return nil
+	default:
+		return usageError(fmt.Errorf("unknown config subcommand %q", args[0]))
+	}
+}
+
+func (a *App) runConfigGenerate(args []string) error {
+	var (
+		tools         stringListFlag
+		models        stringListFlag
+		apiKey        string
+		apiKeyFile    string
+		gateway       string
+		anthropicBase string
+		upstream      string
+		provider      string
+		protocol      string
+		gatewayKeyEnv string
+		smallModel    string
+		output        string
+		contextWindow int
+		maxOutput     int
+		force         bool
+		allowInsecure bool
+		jsonOutput    bool
+	)
+	fs := newFlagSet("config generate")
+	fs.Var(&tools, "tool", "claude, kimi, pi, opencode, or all (repeatable)")
+	fs.Var(&models, "model", "ALIAS=PROVIDER/MODEL (repeatable)")
+	fs.StringVar(&apiKey, "api-key", "", "original upstream API key written to litellm/config.yaml")
+	fs.StringVar(&apiKeyFile, "api-key-file", "", "read the original upstream API key from a file")
+	fs.StringVar(&gateway, "gateway", configgen.DefaultGatewayURL, "gateway base URL used by installers")
+	fs.StringVar(&anthropicBase, "anthropic-gateway", "", "Anthropic-compatible gateway base URL for Claude")
+	fs.StringVar(&upstream, "upstream", "", "optional upstream api_base for LiteLLM")
+	fs.StringVar(&upstream, "upstream-base", "", "alias for --upstream")
+	fs.StringVar(&provider, "provider", "gateway", "installer provider ID")
+	fs.StringVar(&protocol, "protocol", "", "anthropic, openai, or openai-responses")
+	fs.StringVar(&gatewayKeyEnv, "gateway-key-env", configgen.DefaultGatewayKeyEnv, "env var installer configs use")
+	fs.StringVar(&smallModel, "small-model", "", "Claude small/fast model alias")
+	fs.StringVar(&output, "output", "-", "output directory, or - for stdout")
+	fs.IntVar(&contextWindow, "context-window", configgen.DefaultContextWindow, "model context window")
+	fs.IntVar(&maxOutput, "max-output", 0, "optional model output limit")
+	fs.BoolVar(&force, "force", false, "overwrite existing files in the output directory")
+	fs.BoolVar(&allowInsecure, "allow-insecure-http", false, "allow plain HTTP for non-loopback gateways")
+	fs.BoolVar(&jsonOutput, "json", false, "machine-readable manifest")
+	fs.Bool("no-color", false, "disable ANSI colors")
+	if err := fs.Parse(args); err != nil {
+		return usageError(err)
+	}
+	if fs.NArg() != 0 {
+		return usageError(errors.New("config generate takes no positional arguments"))
+	}
+	if len(tools) == 0 {
+		return usageError(errors.New("config generate requires --tool"))
+	}
+	if len(models) == 0 {
+		return usageError(errors.New("config generate requires at least one --model"))
+	}
+	parsed := make([]configgen.Model, 0, len(models))
+	for _, value := range models {
+		model, err := configgen.ParseModel(value)
+		if err != nil {
+			return usageError(err)
+		}
+		parsed = append(parsed, model)
+	}
+	originalKey, err := loadAPIKey(apiKey, apiKeyFile)
+	if err != nil {
+		return usageError(err)
+	}
+	bundle, err := configgen.Generate(configgen.Spec{
+		Tools:               tools,
+		GatewayURL:          gateway,
+		AnthropicGatewayURL: anthropicBase,
+		UpstreamBase:        upstream,
+		Provider:            provider,
+		GatewayKeyEnv:       gatewayKeyEnv,
+		Protocol:            protocol,
+		Models:              parsed,
+		APIKey:              originalKey,
+		ContextWindow:       contextWindow,
+		MaxOutput:           maxOutput,
+		SmallModel:          smallModel,
+		AllowInsecureHTTP:   allowInsecure,
+	})
+	if err != nil {
+		return usageError(err)
+	}
+	if output == "" || output == "-" {
+		return a.printConfigBundle(bundle, jsonOutput)
+	}
+	return a.writeConfigBundle(bundle, output, force, jsonOutput)
+}
+
+func (a *App) printConfigBundle(bundle configgen.Bundle, jsonOutput bool) error {
+	if _, ok := bundle.Files["litellm/config.yaml"]; ok {
+		fmt.Fprintln(a.Stderr, "warning: litellm/config.yaml contains the original upstream API key; keep the output private")
+	}
+	if jsonOutput {
+		files := make(map[string]string, len(bundle.Files))
+		for _, path := range bundle.Paths() {
+			files[path] = string(bundle.Files[path])
+		}
+		return writeJSON(a.Stdout, map[string]any{"files": files})
+	}
+	for _, path := range bundle.Paths() {
+		fmt.Fprintf(a.Stdout, "# %s\n", path)
+		if _, err := a.Stdout.Write(bundle.Files[path]); err != nil {
+			return err
+		}
+		if !strings.HasSuffix(string(bundle.Files[path]), "\n") {
+			fmt.Fprintln(a.Stdout)
+		}
+		fmt.Fprintln(a.Stdout)
+	}
+	return nil
+}
+
+func (a *App) writeConfigBundle(bundle configgen.Bundle, output string, force, jsonOutput bool) error {
+	root, err := filepath.Abs(output)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(root); err == nil {
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("output must be a real directory: %s", root)
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("output directory must not be group/other writable: %s", root)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			return fmt.Errorf("create output directory: %w", err)
+		}
+	} else {
+		return err
+	}
+	written := make([]string, 0, len(bundle.Files))
+	for _, relative := range bundle.Paths() {
+		if !safeBundlePath(relative) {
+			return fmt.Errorf("unsafe generated path %q", relative)
+		}
+		path := filepath.Join(root, filepath.FromSlash(relative))
+		if !force {
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("output file already exists: %s (use --force)", path)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		if err := fsx.AtomicWriteFileInRoot(root, path, bundle.Files[relative], 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", relative, err)
+		}
+		written = append(written, relative)
+	}
+	if _, ok := bundle.Files["litellm/config.yaml"]; ok {
+		fmt.Fprintln(a.Stderr, "warning: litellm/config.yaml contains the original upstream API key; keep it mode 0600")
+	}
+	if jsonOutput {
+		return writeJSON(a.Stdout, map[string]any{"output": root, "files": written})
+	}
+	fmt.Fprintf(a.Stdout, "generated %d files in %s\n", len(written), root)
+	for _, relative := range written {
+		fmt.Fprintf(a.Stdout, "  %s\n", relative)
+	}
+	return nil
+}
+
+func safeBundlePath(relative string) bool {
+	if relative == "" || filepath.IsAbs(relative) || filepath.Clean(filepath.FromSlash(relative)) != filepath.FromSlash(relative) {
+		return false
+	}
+	for _, part := range strings.Split(relative, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func loadAPIKey(inline, path string) (string, error) {
+	if inline != "" && path != "" {
+		return "", errors.New("use only one of --api-key and --api-key-file")
+	}
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("read API key file: %w", err)
+		}
+		key := strings.TrimRight(string(data), "\r\n")
+		if key == "" {
+			return "", errors.New("API key file is empty")
+		}
+		if strings.ContainsAny(key, "\r\n\x00") {
+			return "", errors.New("API key file must contain a single line")
+		}
+		return key, nil
+	}
+	if strings.TrimSpace(inline) == "" {
+		return "", errors.New("--api-key or --api-key-file is required; the original key is written to litellm/config.yaml")
+	}
+	if strings.ContainsAny(inline, "\r\n\x00") {
+		return "", errors.New("API key must not contain control characters")
+	}
+	return inline, nil
 }
 
 func (a *App) runDoctor(ctx context.Context, args []string) error {
@@ -1206,6 +1438,7 @@ func (a *App) printUsage() {
 
 Commands:
   version                print the sandboxctl build identity
+  config generate        generate LiteLLM and installer gateway configs
   doctor                 inspect host capabilities (read-only)
   doctor --fix --yes     install missing prerequisites
   install --cli LIST     plan or install selected coding CLIs
@@ -1221,5 +1454,7 @@ Common options: --dry-run, --yes, --json, --no-color, --verbose,
 install/update: --skip-cli keeps the existing sealed runtime.
 macOS VM: --linux-artifact PATH, --linux-artifact-sha256 DIGEST,
           --vm-name NAME, --vm-cpus N, --vm-memory SIZE, --vm-disk SIZE
-uninstall: --keep-vm keeps the Lima instance after guest cleanup.`)
+uninstall: --keep-vm keeps the Lima instance after guest cleanup.
+config generate: --tool LIST --model [ALIAS=]PROVIDER/MODEL
+                 --api-key KEY|--api-key-file FILE [--output DIR]`)
 }

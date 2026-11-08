@@ -9,6 +9,9 @@ The script is a reference, not part of the Go implementation or runtime.
   explicit, stable selection. Pi uses its managed installer and a sealed
   Node.js 24 runtime; sandbox launches disable the Pi version check and install
   telemetry. Installation and repeated runs must be idempotent.
+- Generate gateway configs separately for each installer. The original upstream
+  API key belongs only in the generated LiteLLM config; installer configs point
+  at the LiteLLM gateway and read a distinct gateway key from the environment.
 - Create a dedicated, locked, non-root AI user with a private home, a dedicated
   primary group, and only the shared-tree supplementary group. The AI user must
   not have passwordless sudo or access to the owner's home.

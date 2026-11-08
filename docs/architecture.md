@@ -131,6 +131,7 @@ internal/bootstrap/          doctor --fix prerequisite installation
 internal/config/             defaults, JSON loading, validation
 internal/state/              state.json, backup, restore
 internal/plan/               install/update/uninstall plans and execution
+internal/configgen/          LiteLLM and per-installer gateway config generation
 internal/runner/             context-aware argv/env subprocess execution
 internal/fsx/                atomic writes and no-follow regular-file opens
 internal/core/
