@@ -551,6 +551,11 @@ func (l *Lifecycle) installGuestArtifact(ctx context.Context) error {
 		return fmt.Errorf("create guest config directory: %w", err)
 	}
 	if _, err := l.guestOutput(ctx, []string{
+		guestInstall, "-d", "-m", "0755", filepath.Dir(GuestBinaryPath),
+	}); err != nil {
+		return fmt.Errorf("create guest binary directory: %w", err)
+	}
+	if _, err := l.guestOutput(ctx, []string{
 		guestInstall, "-m", "0755", "-o", "root", "-g", "root", guestArtifact, GuestBinaryPath,
 	}); err != nil {
 		return fmt.Errorf("install guest artifact: %w", err)

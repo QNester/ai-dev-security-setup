@@ -144,14 +144,21 @@ func TestLifecycleInstallUploadsArtifactAndRunsGuest(t *testing.T) {
 		t.Fatalf("unexpected copy targets: %v", fake.copies)
 	}
 	found := false
+	binaryDirCreated := false
 	for _, options := range fake.shells {
 		key := strings.Join(options.Argv, " ")
+		if strings.Contains(key, guestInstall+" -d -m 0755 "+filepath.Dir(GuestBinaryPath)) {
+			binaryDirCreated = true
+		}
 		if strings.Contains(key, GuestBinaryPath+" install --config "+GuestConfigPath) {
 			found = true
 			if !strings.Contains(key, "--yes") || !strings.Contains(key, "--backend native") {
 				t.Fatalf("unexpected guest install argv: %s", key)
 			}
 		}
+	}
+	if !binaryDirCreated {
+		t.Fatal("guest binary directory was not created")
 	}
 	if !found {
 		t.Fatal("guest install was not executed")
