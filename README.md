@@ -154,8 +154,10 @@ SHA-256 pinning are checked before any guest mutation; `--linux-artifact-sha256`
 accepts an expected digest, and install/update verify the guest artifact identity
 again after activation. Lima 1.0 or newer is required.
 
-The Ubuntu 24.04 minimal cloud image is pinned to a dated release with per-architecture
-SHA-256 digests instead of a rolling URL.
+The Ubuntu 24.04 minimal cloud image is pinned to a dated release with
+per-architecture SHA-256 digests instead of a rolling URL. The template disables
+Lima's default rootless containerd/nerdctl provisioning; sandboxctl does not use
+containers inside the guest.
 
 The VM lifecycle is experimental. In particular, writable virtiofs/9p
 permission mapping for the shared tree and a controlled outbound proxy still

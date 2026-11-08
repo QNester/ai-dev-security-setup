@@ -3,6 +3,9 @@
 cpus: {{.CPUs}}
 memory: {{.Memory}}
 disk: {{.Disk}}
+containerd:
+  system: false
+  user: false
 images:
   - location: {{printf "%q" .ImageURL}}
     arch: "{{.Arch}}"
