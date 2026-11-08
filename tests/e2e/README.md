@@ -42,7 +42,26 @@ The runner builds a static Linux `sandboxctl` and the e2e test binary under
 `dist/`, copies them into the guest, creates `/etc/sandboxctl-e2e`, and destroys
 the VM unless `--keep` is set.
 
-## Safety
+## macOS host lifecycle (manual)
+
+GitHub-hosted macOS runners do not provide the nested virtualization needed for a
+real Lima guest. Run this on a disposable Mac or a dedicated test host:
+
+```bash
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o dist/sandboxctl ./cmd/sandboxctl
+CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -trimpath -o dist/sandboxctl-linux-arm64 ./cmd/sandboxctl
+sudo dist/sandboxctl install --backend vm --cli pi \
+  --linux-artifact "$PWD/dist/sandboxctl-linux-arm64" --yes
+sudo dist/sandboxctl status
+sudo dist/sandboxctl enter --tool pi
+sudo dist/sandboxctl uninstall --yes
+```
+
+Record these observations before claiming VM parity: writable shared-tree
+permissions and ACLs, host-home absence in the guest, Pi launch and provider
+traffic, PTY resizing in `enter`, `review` exit status, and cleanup after
+`uninstall`.
+
 
 - `SANDBOXCTL_E2E=1` is mandatory.
 - `/etc/sandboxctl-e2e` must exist inside the guest.

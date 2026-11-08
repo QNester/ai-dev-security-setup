@@ -1,8 +1,9 @@
 # sandboxctl
 
 `sandboxctl` is a Go 1.22+ tool for isolated execution of Claude Code, Kimi Code,
-Pi, and OpenCode on Linux and macOS. It is the successor to the Bash reference
-installer in this repository; the Go binary has no Bash or Python runtime.
+Pi 1.0 (`pi.dev`), and OpenCode on Linux and macOS. It is the successor to the
+Bash reference installer in this repository; the Go binary has no Bash or Python
+runtime.
 
 > **Phase 4 (macOS native, best-effort):** Linux `install`, `update`, and
 > `uninstall` are implemented with accounts, shared ACLs and bind alias, sealed
@@ -143,15 +144,25 @@ shared tree. Before reusing an instance, the host verifies Lima's effective
 configuration: one writable shared-tree mount at the guest path, the expected
 architecture, and passwordless sudo for guest lifecycle commands.
 `uninstall --keep-vm` removes the guest lifecycle but keeps the
-Lima instance for debugging. Artifact version and optional SHA-256 pinning are
-checked before any guest mutation; `--linux-artifact-sha256` accepts an expected
-digest.
+Lima instance for debugging. Artifact version, architecture (ELF), and optional
+SHA-256 pinning are checked before any guest mutation; `--linux-artifact-sha256`
+accepts an expected digest, and install/update verify the guest artifact identity
+again after activation. Lima 1.0 or newer is required.
+
+The Ubuntu cloud image is pinned to a dated 24.04 release with per-architecture
+SHA-256 digests instead of a rolling URL.
 
 The VM lifecycle is experimental. In particular, writable virtiofs/9p
 permission mapping for the shared tree and a controlled outbound proxy still
-need verification on real macOS 13–15 hosts. Until then the native backend
-remains the explicit best-effort fallback and the VM backend makes no Linux
-parity claim.
+need verification on real macOS 13–15 hosts. A host-local gateway such as
+LiteLLM bound to `127.0.0.1` is not reachable from the guest by default: use a
+VM-reachable bind address and update `litellm_base_url`, or front it with an
+explicit proxy. Until then the native backend remains the explicit best-effort
+fallback and the VM backend makes no Linux parity claim.
+
+Pi 1.0 (`pi.dev`) uses its managed installer and a sealed Node.js 24 runtime.
+The sandbox disables Pi's `pi.dev` version check and telemetry
+(`PI_SKIP_VERSION_CHECK=1`, `PI_TELEMETRY=0`); provider traffic is unaffected.
 
 Doctor reports OS/architecture, privileges, init system, Bubblewrap and user
 namespaces, nftables, ACL tooling, Seatbelt's deprecated status, and Lima/UTM on

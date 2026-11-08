@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"debug/elf"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -226,6 +227,9 @@ func (l *Lifecycle) checkArtifact() error {
 	if l.ArtifactSHA256 != "" && !strings.EqualFold(l.ArtifactSHA256, digest) {
 		return fmt.Errorf("the Linux guest artifact SHA-256 mismatch: got %s", digest)
 	}
+	if err := checkArtifactArch(path, l.Lima.Arch); err != nil {
+		return err
+	}
 	if l.Expected.Version == "" {
 		l.Expected = buildinfo.Current()
 	}
@@ -359,6 +363,40 @@ func (l *Lifecycle) VerifyInstalled(ctx context.Context) error {
 	}
 	if !status.Installed {
 		return errors.New("guest reports that the Linux lifecycle is not installed")
+	}
+	return l.verifyGuestIdentity(ctx)
+}
+
+// verifyGuestIdentity confirms that the binary currently installed in the
+// guest still matches the identity recorded during install or update.
+func (l *Lifecycle) verifyGuestIdentity(ctx context.Context) error {
+	if l.Record.ArtifactSHA256 == "" {
+		return nil
+	}
+	result, err := l.guestOutput(ctx, []string{guestSha256sum, GuestBinaryPath})
+	if err != nil {
+		return fmt.Errorf("hash installed guest artifact: %w", err)
+	}
+	fields := strings.Fields(result.Stdout)
+	if len(fields) == 0 || !strings.EqualFold(fields[0], l.Record.ArtifactSHA256) {
+		return errors.New("installed guest artifact digest does not match the recorded identity")
+	}
+	if l.Record.Version == "" {
+		return nil
+	}
+	result, err = l.guestOutput(ctx, []string{GuestBinaryPath, "version", "--json"})
+	if err != nil {
+		return fmt.Errorf("read installed guest version: %w", err)
+	}
+	var actual buildinfo.Info
+	if err := json.Unmarshal([]byte(result.Stdout), &actual); err != nil {
+		return fmt.Errorf("decode installed guest version: %w", err)
+	}
+	if actual.Version != l.Record.Version || actual.Revision != l.Record.Revision {
+		return fmt.Errorf(
+			"installed guest identity %q (%s) does not match recorded %q (%s)",
+			actual.Version, actual.Revision, l.Record.Version, l.Record.Revision,
+		)
 	}
 	return nil
 }
@@ -697,6 +735,35 @@ func sha256File(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// checkArtifactArch rejects a Linux artifact built for another guest
+// architecture before it is copied into the VM.
+func checkArtifactArch(path, hostArch string) error {
+	file, err := elf.Open(path)
+	if err != nil {
+		return fmt.Errorf("the Linux guest artifact must be an ELF executable: %w", err)
+	}
+	defer file.Close()
+	var (
+		want     elf.Machine
+		wantName string
+	)
+	switch defaultArch(hostArch) {
+	case "x86_64":
+		want, wantName = elf.EM_X86_64, "x86_64"
+	case "aarch64":
+		want, wantName = elf.EM_AARCH64, "aarch64"
+	default:
+		return fmt.Errorf("unsupported guest architecture %q", hostArch)
+	}
+	if file.Machine != want {
+		return fmt.Errorf(
+			"the Linux guest artifact architecture %s does not match the guest architecture %s",
+			file.Machine, wantName,
+		)
+	}
+	return nil
 }
 
 func DefaultArtifact(arch string) string {

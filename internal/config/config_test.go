@@ -50,6 +50,9 @@ func TestParseCLIList(t *testing.T) {
 	if _, err := ParseCLIList("claude;id"); err == nil {
 		t.Fatal("expected invalid CLI error")
 	}
+	if clis, err := ParseCLIList("pi"); err != nil || len(clis) != 1 || clis[0] != "pi" {
+		t.Fatalf("Pi selection failed: %v %v", clis, err)
+	}
 }
 
 func TestLoadRejectsUnknownFields(t *testing.T) {

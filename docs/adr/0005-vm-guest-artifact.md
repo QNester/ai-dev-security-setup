@@ -39,11 +39,14 @@ deleting it removes guest state.
 ## Implementation
 
 The host requires `--linux-artifact` (or `SANDBOXCTL_LINUX_ARTIFACT`, falling
-back to `sandboxctl-linux-<arch>` next to the host binary). The artifact is a
-regular executable, may be pinned with `--linux-artifact-sha256`, and is copied
-to `/usr/local/libexec/sandboxctl-guest` inside the guest. The host verifies the
+back to `sandboxctl-linux-<arch>` next to the host binary). The artifact must be
+an executable ELF binary for the guest architecture, may be pinned with
+`--linux-artifact-sha256`, and is copied to
+`/usr/local/libexec/sandboxctl-guest` inside the guest. The host verifies the
 guest SHA-256 and runs `sandboxctl version --json`; the build version and VCS
-revision must match the host binary.
+revision must match the host binary. Lima 1.0 or newer is required, and the
+Ubuntu 24.04 cloud image is pinned to a dated release with per-architecture
+digests.
 
 Host state records the provider, instance, synthetic guest owner, fixed guest
 paths, artifact identity, and the exact Linux guest config. The guest lifecycle

@@ -30,6 +30,31 @@ func TestResolveRuntimeBinaryRequiresExecutableInsideRuntime(t *testing.T) {
 	}
 }
 
+func TestResolvePiManagedInstall(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, ".pi", "agent", "install", "releases", "1", "bin", "pi")
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, ".pi", "agent", "bin", "pi")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(binary, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolveRuntimeBinary(root, "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != binary {
+		t.Fatalf("resolved=%q want=%q", resolved, binary)
+	}
+}
+
 func TestResolveRuntimeBinaryRejectsSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "tool")

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -21,6 +22,21 @@ import (
 )
 
 const DefaultInstance = "sandboxctl"
+
+// MinLimaVersion is the oldest Lima release whose list JSON includes the
+// effective configuration and whose global --tty flag the lifecycle relies on.
+const MinLimaVersion = "1.0.0"
+
+var limaVersionPattern = regexp.MustCompile(`([0-9]+)\.([0-9]+)(?:\.([0-9]+))?`)
+
+// The Ubuntu cloud image is pinned to a dated release and per-architecture
+// digest so a re-released rolling image cannot silently change the guest.
+const ubuntuCloudRelease = "release-20261017"
+
+var ubuntuImageDigests = map[string]string{
+	"amd64": "sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94",
+	"arm64": "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e",
+}
 
 var (
 	limaSizePattern     = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:[KMGT]i?B?)?$`)
@@ -104,7 +120,59 @@ func (l Lima) Available(ctx context.Context) error {
 	if _, err := l.limactl(); err != nil {
 		return err
 	}
+	return l.VerifyVersion(ctx)
+}
+
+// VerifyVersion rejects a Lima release that is too old for the lifecycle. A
+// wrapper with non-standard --version output is accepted so a locally patched
+// limactl can still be used; the effective-config check remains mandatory.
+func (l Lima) VerifyVersion(ctx context.Context) error {
+	result, err := l.runResult(ctx, "--version")
+	if err != nil {
+		return fmt.Errorf("read limactl version: %w", err)
+	}
+	version, ok := parseLimaVersion(result.Stdout)
+	if !ok {
+		version, ok = parseLimaVersion(result.Stderr)
+	}
+	if !ok {
+		return nil
+	}
+	if !versionAtLeast(version, MinLimaVersion) {
+		return fmt.Errorf("Lima %s is too old; %s or newer is required", version, MinLimaVersion)
+	}
 	return nil
+}
+
+func parseLimaVersion(output string) (string, bool) {
+	match := limaVersionPattern.FindStringSubmatch(output)
+	if match == nil {
+		return "", false
+	}
+	version := match[1] + "." + match[2] + ".0"
+	if match[3] != "" {
+		version = match[1] + "." + match[2] + "." + match[3]
+	}
+	return version, true
+}
+
+func versionAtLeast(got, want string) bool {
+	parse := func(value string) [3]int {
+		var result [3]int
+		parts := strings.SplitN(value, ".", 3)
+		for i := 0; i < len(parts) && i < len(result); i++ {
+			result[i], _ = strconv.Atoi(parts[i])
+		}
+		return result
+	}
+	gotParts := parse(got)
+	wantParts := parse(want)
+	for i := range gotParts {
+		if gotParts[i] != wantParts[i] {
+			return gotParts[i] > wantParts[i]
+		}
+	}
+	return true
 }
 
 func (l Lima) Ensure(ctx context.Context, cfg Config) error {
@@ -473,6 +541,14 @@ func renderLimaConfig(cfg Config) ([]byte, error) {
 	} else if arch != "x86_64" {
 		return nil, fmt.Errorf("unsupported Lima architecture %q", arch)
 	}
+	imageDigest, ok := ubuntuImageDigests[imageArch]
+	if !ok {
+		return nil, fmt.Errorf("no pinned Ubuntu image for architecture %q", imageArch)
+	}
+	imageURL := fmt.Sprintf(
+		"https://cloud-images.ubuntu.com/releases/24.04/%s/ubuntu-24.04-server-cloudimg-%s.img",
+		ubuntuCloudRelease, imageArch,
+	)
 	memory := defaultString(cfg.Memory, "8GiB")
 	disk := defaultString(cfg.Disk, "60GiB")
 	if !limaSizePattern.MatchString(memory) {
@@ -488,14 +564,15 @@ func renderLimaConfig(cfg Config) ([]byte, error) {
 		return nil, errors.New("VM guest mount point must be absolute")
 	}
 	return renderTemplate(string(data), map[string]any{
-		"Instance":   instance(cfg),
-		"Arch":       arch,
-		"ImageArch":  imageArch,
-		"CPUs":       defaultInt(cfg.CPUs, 4),
-		"Memory":     memory,
-		"Disk":       disk,
-		"SharedDir":  cfg.SharedDir,
-		"MountPoint": mountPoint,
+		"Instance":    instance(cfg),
+		"Arch":        arch,
+		"ImageURL":    imageURL,
+		"ImageDigest": imageDigest,
+		"CPUs":        defaultInt(cfg.CPUs, 4),
+		"Memory":      memory,
+		"Disk":        disk,
+		"SharedDir":   cfg.SharedDir,
+		"MountPoint":  mountPoint,
 	})
 }
 

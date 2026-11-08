@@ -69,13 +69,20 @@ func TestLimaEnsureCreatesInstanceConfig(t *testing.T) {
 	if !strings.Contains(config, "ubuntu-24.04-server-cloudimg-arm64.img") || strings.Contains(config, "cloudimg-aarch64") {
 		t.Fatalf("unexpected image URL:\n%s", config)
 	}
+	if !strings.Contains(config, ubuntuImageDigests["arm64"]) {
+		t.Fatalf("missing pinned image digest:\n%s", config)
+	}
+	if !strings.Contains(config, ubuntuCloudRelease) {
+		t.Fatalf("image is not pinned to a dated release:\n%s", config)
+	}
 	if !strings.Contains(config, "mountPoint: \"/home/sandbox-owner/Developer\"") {
 		t.Fatalf("missing guest mount point:\n%s", config)
 	}
 	if !strings.Contains(config, "passwordlessSudo: true") {
 		t.Fatalf("missing passwordless sudo policy:\n%s", config)
 	}
-	if len(fake.commands) != 3 || fake.commands[1][1] != "create" || fake.commands[2][1] != "list" {
+	if len(fake.commands) != 4 || fake.commands[0][1] != "--version" ||
+		fake.commands[2][1] != "create" || fake.commands[3][1] != "list" {
 		t.Fatalf("commands=%v", fake.commands)
 	}
 }
@@ -107,6 +114,22 @@ func TestLimaDeletesNewInstanceThatViolatesPolicy(t *testing.T) {
 	}
 }
 
+func TestLimaPinsImagePerArchitecture(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		data, err := renderLimaConfig(Config{
+			SharedDir: "/Users/alice/Developer", GuestSharedDir: "/home/sandbox-owner/Developer", Arch: arch,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		imageArch := arch
+		if !strings.Contains(string(data), "cloudimg-"+imageArch+".img") ||
+			!strings.Contains(string(data), ubuntuImageDigests[imageArch]) {
+			t.Fatalf("unpinned %s config:\n%s", arch, data)
+		}
+	}
+}
+
 func TestLimaStartSkipsCreateForExistingInstance(t *testing.T) {
 	fake := &fakeRunner{run: func(command runner.Command) (runner.Result, error) {
 		if command.Args[0] == "list" {
@@ -118,6 +141,7 @@ func TestLimaStartSkipsCreateForExistingInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := [][]string{
+		{"/opt/homebrew/bin/limactl", "--version"},
 		{"/opt/homebrew/bin/limactl", "list", "--json"},
 		{"/opt/homebrew/bin/limactl", "start", "--name", "sandboxctl", "--tty=false"},
 	}
@@ -246,6 +270,36 @@ func TestLimaRequiresLimactl(t *testing.T) {
 	value := Lima{LookPath: func(string) (string, error) { return "", errors.New("missing") }}
 	if err := value.Available(context.Background()); err == nil {
 		t.Fatal("missing limactl was accepted")
+	}
+}
+
+func TestParseLimaVersion(t *testing.T) {
+	cases := map[string]string{
+		"limactl version 2.0.1\n":         "2.0.1",
+		"limactl version 2.1.0-alpha.0\n": "2.1.0",
+		"limactl version 1.0\n":           "1.0.0",
+	}
+	for input, want := range cases {
+		got, ok := parseLimaVersion(input)
+		if !ok || got != want {
+			t.Fatalf("parseLimaVersion(%q)=%q,%v want %q", input, got, ok, want)
+		}
+	}
+	if !versionAtLeast("1.0.0", "1.0.0") || !versionAtLeast("2.10.0", "2.9.9") || versionAtLeast("0.23.2", "1.0.0") {
+		t.Fatal("version comparison is incorrect")
+	}
+}
+
+func TestLimaRejectsOldVersion(t *testing.T) {
+	fake := &fakeRunner{run: func(command runner.Command) (runner.Result, error) {
+		if command.Args[0] == "--version" {
+			return runner.Result{Stdout: "limactl version 0.23.2\n"}, nil
+		}
+		return runner.Result{}, nil
+	}}
+	err := (limaDeps(fake)).Ensure(context.Background(), Config{SharedDir: "/Users/alice/Developer"})
+	if err == nil || !strings.Contains(err.Error(), "too old") {
+		t.Fatalf("old Lima version was accepted: %v", err)
 	}
 }
 

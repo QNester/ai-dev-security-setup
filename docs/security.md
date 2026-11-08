@@ -49,20 +49,24 @@ is profile-only and does not provide Linux parity. Native Seatbelt remains
 deprecated.
 
 The macOS VM lifecycle runs a version-matched Linux artifact inside a disposable
-Lima guest. The artifact is checked as a regular executable, pinned by optional
-SHA-256, installed under root-owned guest paths, and compared with the host build
-identity before any guest mutation. `limactl` is executed as the workstation
-owner, not root. Host state stores the exact Linux guest config, instance name,
-artifact identity, and fixed guest paths, so uninstall does not trust current
-flags. The guest mounts only the selected shared tree at a guest-only path; the
-host home, Docker socket, and arbitrary host paths are not mounted. Before
-reusing an instance, the host inspects Lima's effective configuration and
-rejects an instance whose architecture differs, whose guest user lacks
-passwordless sudo, or that has any mount other than one writable shared-tree
-mount. `enter` and `review` accept only paths inside the selected shared tree.
-The VM path is still experimental because writable virtiofs/9p permission
-mapping and a controlled outbound proxy have not been verified on real macOS
-hosts.
+Lima guest. The artifact is checked as an executable ELF binary for the guest
+architecture, pinned by optional SHA-256, installed under root-owned guest paths,
+and compared with the host build identity before any guest mutation. `limactl`
+is executed as the workstation owner, not root, and must be version 1.0 or
+newer. The Ubuntu cloud image is pinned to a dated release with per-architecture
+digests. Host state stores the exact Linux guest config, instance name, artifact
+identity, and fixed guest paths, so uninstall does not trust current flags. The
+guest mounts only the selected shared tree at a guest-only path; the host home,
+Docker socket, and arbitrary host paths are not mounted. Before reusing an
+instance, the host inspects Lima's effective configuration and rejects an
+instance whose architecture differs, whose guest user lacks passwordless sudo, or
+that has any mount other than one writable shared-tree mount. `enter` and
+`review` accept only paths inside the selected shared tree. Install and update
+verify the guest binary digest and build identity after activation. The VM path
+is still experimental because writable virtiofs/9p permission mapping and a
+controlled outbound proxy have not been verified on real macOS hosts; a
+host-local gateway bound only to loopback is not reachable from the guest without
+an explicit VM-reachable bind or proxy.
 
 `doctor --fix --yes` is the only command that installs host prerequisites. On
 Linux it runs the apt package step; on macOS it installs Lima with Homebrew when

@@ -14,7 +14,8 @@ import (
 // HomeSuffix is the AI-owned subtree installers may write to before sealing.
 const HomeSuffix = "runtime"
 
-// NodeSuffix is the verified Node.js runtime used by Pi.
+// NodeSuffix is the verified Node.js runtime used by Pi. Pi 1.0 requires
+// Node.js 22.19 or newer; sandboxctl installs the current Node 24 LTS line.
 const NodeSuffix = "node"
 
 // PreviousSuffix keeps the last sealed runtime until the next successful
@@ -111,6 +112,9 @@ func InstallerEnv(cfg config.Config, home, nodeRoot string) []string {
 		"LANG=C.UTF-8",
 		"TERM=dumb",
 		"TMPDIR=" + home,
+		// Pi reports install/update telemetry by default; keep vendor
+		// installers from sending metadata during the sealed-runtime build.
+		"PI_TELEMETRY=0",
 	}
 }
 
@@ -157,6 +161,11 @@ func SandboxEnv(cfg config.Config) map[string]string {
 		"DISABLE_AUTOUPDATER": "1",
 		"DISABLE_TELEMETRY":   "1",
 		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+		// Pi 1.0 checks pi.dev for updates and sends install/update telemetry.
+		// The sealed runtime must not self-update, and the sandbox must not
+		// leak usage metadata beyond the agent's own provider traffic.
+		"PI_SKIP_VERSION_CHECK": "1",
+		"PI_TELEMETRY":          "0",
 	}
 }
 

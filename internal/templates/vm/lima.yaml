@@ -6,8 +6,9 @@ disk: {{.Disk}}
 user:
   passwordlessSudo: true
 images:
-  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-{{.ImageArch}}.img"
+  - location: {{printf "%q" .ImageURL}}
     arch: "{{.Arch}}"
+    digest: "{{.ImageDigest}}"
 mounts:
   - location: {{printf "%q" .SharedDir}}
     mountPoint: {{printf "%q" .MountPoint}}

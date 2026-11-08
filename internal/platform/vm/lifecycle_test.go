@@ -2,6 +2,8 @@ package vm
 
 import (
 	"context"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -14,6 +16,16 @@ import (
 	"github.com/QNester/ai-dev-security-setup/internal/runner"
 	"github.com/QNester/ai-dev-security-setup/internal/state"
 )
+
+func elfArtifact(machine elf.Machine) []byte {
+	header := make([]byte, 64)
+	copy(header, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0})
+	binary.LittleEndian.PutUint16(header[16:], 2) // ET_EXEC
+	binary.LittleEndian.PutUint16(header[18:], uint16(machine))
+	binary.LittleEndian.PutUint32(header[20:], 1) // EV_CURRENT
+	binary.LittleEndian.PutUint16(header[52:], 64)
+	return header
+}
 
 type fakeProvider struct {
 	exists  bool
@@ -82,7 +94,7 @@ func lifecycleFixture(t *testing.T) (*Lifecycle, *fakeProvider) {
 	host := config.Default("darwin", "alice", "/Users/alice")
 	guest := GuestConfig(host)
 	artifact := filepath.Join(t.TempDir(), "sandboxctl-linux-arm64")
-	if err := os.WriteFile(artifact, []byte("linux-binary"), 0o755); err != nil {
+	if err := os.WriteFile(artifact, elfArtifact(elf.EM_AARCH64), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	digest, err := sha256File(artifact)
@@ -122,6 +134,9 @@ func TestLifecycleInstallUploadsArtifactAndRunsGuest(t *testing.T) {
 	if err := value.Install(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err := value.VerifyInstalled(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if len(fake.copies) != 2 {
 		t.Fatalf("copies=%v", fake.copies)
 	}
@@ -146,6 +161,15 @@ func TestLifecycleInstallUploadsArtifactAndRunsGuest(t *testing.T) {
 	}
 }
 
+func TestLifecycleVerifyInstalledDetectsIdentityMismatch(t *testing.T) {
+	value, _ := lifecycleFixture(t)
+	value.Record.ArtifactSHA256 = strings.Repeat("0", 64)
+	if err := value.VerifyInstalled(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "digest") {
+		t.Fatalf("mismatched guest artifact was accepted: %v", err)
+	}
+}
+
 func TestLifecycleRequiresSharedTreeMount(t *testing.T) {
 	value, fake := lifecycleFixture(t)
 	fake.errs = map[string]error{
@@ -154,6 +178,28 @@ func TestLifecycleRequiresSharedTreeMount(t *testing.T) {
 	if _, err := value.Ensure(context.Background()); err == nil ||
 		!strings.Contains(err.Error(), "shared-tree mount") {
 		t.Fatalf("missing shared-tree mount was accepted: %v", err)
+	}
+}
+
+func TestLifecycleRejectsArtifactArchitectureMismatch(t *testing.T) {
+	value, _ := lifecycleFixture(t)
+	if err := os.WriteFile(value.ArtifactPath, elfArtifact(elf.EM_X86_64), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := value.Check(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "architecture") {
+		t.Fatalf("wrong artifact architecture was accepted: %v", err)
+	}
+}
+
+func TestLifecycleRejectsNonELFArtifact(t *testing.T) {
+	value, _ := lifecycleFixture(t)
+	if err := os.WriteFile(value.ArtifactPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := value.Check(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "ELF") {
+		t.Fatalf("non-ELF artifact was accepted: %v", err)
 	}
 }
 

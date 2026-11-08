@@ -24,7 +24,7 @@ import (
 	"github.com/QNester/ai-dev-security-setup/internal/fsx"
 )
 
-const nodeDist = "https://nodejs.org/dist/latest-v22.x/"
+const nodeDist = "https://nodejs.org/dist/latest-v24.x/"
 
 var nodeArchivePattern = regexp.MustCompile(`^node-v[0-9A-Za-z._-]+-darwin-(x64|arm64)\.tar\.gz$`)
 
@@ -524,7 +524,7 @@ func (r Runtime) ensureNode(ctx context.Context, cfg config.Config) (err error) 
 	node := filepath.Join(nodeRoot, "bin", "node")
 	if _, err := r.Deps.run(ctx, node, "-e",
 		`const [maj,min]=process.versions.node.split(".").map(Number); process.exit(maj > 22 || (maj === 22 && min >= 19) ? 0 : 1)`); err != nil {
-		return fmt.Errorf("node.js 22 verification failed: %w", err)
+		return fmt.Errorf("node.js 22.19+ verification failed: %w", err)
 	}
 	return nil
 }

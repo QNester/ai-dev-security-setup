@@ -97,12 +97,14 @@ tree at a fixed guest-only path and never mounts the host home.
 
 `internal/platform/vm/lifecycle.go` is the host orchestrator. It:
 
-1. verifies that `limactl` exists and that the Linux artifact is a regular
-   executable with an optional SHA-256 pin;
-2. creates or starts the instance and provisions only a synthetic guest owner;
+1. verifies that `limactl` is present and at least version 1.0, and that the
+   Linux artifact is a regular ELF executable for the guest architecture with an
+   optional SHA-256 pin;
+2. creates or starts the instance from a dated Ubuntu 24.04 cloud image pinned
+   by per-architecture digest, and provisions only a synthetic guest owner;
 3. copies the artifact and a strict Linux guest config, installs them under
    root-owned paths, and verifies the guest artifact's SHA-256 and build
-   identity against the host binary;
+   identity against the host binary and the recorded state;
 4. runs `install`, `update`, or `uninstall` inside the guest with argv-only
    `sudo` commands;
 5. proxies `enter` with a TTY and `review` with the mapped shared-tree path.

@@ -2,6 +2,7 @@ package templates
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 	"text/template"
 )
@@ -34,7 +35,8 @@ func TestTemplatesRender(t *testing.T) {
 		"TmpRoot": "/var/lib/ai-sandbox/tmp", "SharedDir": "/home/alice/Developer",
 		"RuntimeRoot": "/opt/ai-tools", "ReviewDir": "/private/var/review",
 		"ReviewPath": "/private/var/review/input", "TmpRule": "", "NetworkRules": "",
-		"Arch": "aarch64", "ImageArch": "arm64", "CPUs": 4, "Memory": "8GiB", "Disk": "60GiB",
+		"Arch": "aarch64", "ImageURL": "https://example.invalid/ubuntu.img", "ImageDigest": "sha256:" + strings.Repeat("a", 64),
+		"CPUs": 4, "Memory": "8GiB", "Disk": "60GiB",
 		"MountPoint": "/home/sandbox-owner/Developer",
 	}
 	for _, name := range templateFiles {

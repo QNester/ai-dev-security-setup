@@ -7,11 +7,11 @@
 | Shared access | `setfacl`, bind alias, fstab | `chmod +a/-a`, execute-only traversal, SBPL | virtiofs/9p plus Linux ACLs |
 | Sandbox | Bubblewrap namespaces | deprecated `sandbox-exec` Seatbelt | Bubblewrap in Linux guest |
 | User namespaces | unrestricted on 22.04; targeted AppArmor 4 profile on 24.04+ | N/A | Linux guest policy |
-| Network | UID nftables, configured DNS | SBPL profile-only; pf deferred | Linux rules plus controlled proxy |
+| Network | UID nftables, configured DNS | SBPL profile-only; pf deferred | Linux guest rules; controlled proxy pending |
 | Services | systemd | per-execution Seatbelt; launchd deferred | systemd in guest |
 | Review | validated fd, `ro-bind-data` | root-owned staging and SBPL | Linux review backend |
 | Isolation claim | host-level, best-effort network | reduced, best-effort | preferred strict mode |
-| Current status | Lifecycle and fd-based review implemented; real read-only probes; Ubuntu VM runs pending | Native lifecycle and staged review implemented best-effort; pf/launchd deferred | Experimental Lima lifecycle implemented: host orchestration, artifact/version pinning, guest install/update/uninstall, VM enter/review, state-driven cleanup; real mount/proxy runs pending |
+| Current status | Lifecycle and fd-based review implemented; real read-only probes; Ubuntu VM runs pending | Native lifecycle and staged review implemented best-effort; pf/launchd deferred | Experimental Lima lifecycle implemented: pinned Ubuntu image, Lima 1.0+ and artifact architecture/version/digest checks, guest install/update/uninstall, VM enter/review, state-driven cleanup; real mount/proxy runs pending |
 
 `--backend auto` selects Bubblewrap on Linux and VM on macOS. Selecting
 `--backend native` on macOS explicitly accepts reduced isolation. Absence of a
@@ -26,6 +26,10 @@ and interactive commands, and records both host and guest state. Its writable
 shared-tree permission mapping and controlled proxy still need real macOS
 verification. Integration targets listed above are requirements, not a claim of
 tested support today.
+
+Pi 1.0 (`pi.dev`) is installed with its managed installer and a sealed Node.js
+24 runtime; sandbox launches disable Pi's version check and telemetry. The Linux
+guest receives the same runtime policy.
 
 Lima is the default and only provider with an automated VM lifecycle. UTM remains
 a manual alternative and does not satisfy `doctor --backend vm`. Docker and

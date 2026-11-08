@@ -5,8 +5,10 @@ The script is a reference, not part of the Go implementation or runtime.
 
 ## Required behavior
 
-- Support Claude Code, Kimi Code, Pi, and OpenCode with an explicit, stable
-  selection. Installation and repeated runs must be idempotent.
+- Support Claude Code, Kimi Code, Pi 1.0 (`pi.dev`), and OpenCode with an
+  explicit, stable selection. Pi uses its managed installer and a sealed
+  Node.js 24 runtime; sandbox launches disable the Pi version check and install
+  telemetry. Installation and repeated runs must be idempotent.
 - Create a dedicated, locked, non-root AI user with a private home, a dedicated
   primary group, and only the shared-tree supplementary group. The AI user must
   not have passwordless sudo or access to the owner's home.
@@ -69,10 +71,11 @@ macOS does not yet install pf anchors or launchd services, so network protection
 is profile-only. Phase 5 keeps Lima as the default provider with an automated VM
 lifecycle and may add Docker/Podman only as explicit, separately validated
 providers; they are never auto-selected. The macOS host now manages a disposable
-Lima guest, requires a version-matched Linux artifact (with optional SHA-256
-pinning), copies the exact Linux config into the guest, proxies lifecycle and
-interactive commands through `limactl`, and stores enough host/guest state for
-state-driven update and uninstall. The VM path remains experimental until real
-macOS runs verify writable shared-tree permissions, controlled networking, and
-PTY review/enter behaviour. UTM remains manual and does not satisfy the
-automated VM backend.
+Lima guest, requires a version-matched Linux ELF artifact for the guest
+architecture (with optional SHA-256 pinning), uses a dated Ubuntu 24.04 image
+pinned by digest, copies the exact Linux config into the guest, proxies lifecycle
+and interactive commands through `limactl` (version 1.0 or newer), and stores
+enough host/guest state for state-driven update and uninstall. The VM path
+remains experimental until real macOS runs verify writable shared-tree
+permissions, controlled networking, and PTY review/enter behaviour. UTM remains
+manual and does not satisfy the automated VM backend.
