@@ -109,6 +109,10 @@ type Lima struct {
 	Owner    string
 	EUID     int
 	Root     bool
+	// Verbose streams limactl create/start output to Stream so a slow image
+	// download or first boot is visible instead of looking like a hang.
+	Verbose bool
+	Stream  io.Writer
 }
 
 func (Lima) Name() string { return "lima" }
@@ -418,6 +422,11 @@ func (l Lima) runCommand(ctx context.Context, options ShellOptions, args ...stri
 	operation := ""
 	if len(args) > 0 {
 		operation = args[0]
+	}
+	if l.Verbose && l.Stream != nil && options.Stdout == nil && options.Stderr == nil &&
+		(operation == "create" || operation == "start") {
+		options.Stdout = l.Stream
+		options.Stderr = l.Stream
 	}
 	env := []string{"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}
 	if term := os.Getenv("TERM"); term != "" {

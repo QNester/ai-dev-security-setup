@@ -100,6 +100,19 @@ func GuestConfig(host config.Config) config.Config {
 
 func (l *Lifecycle) StateRecord() *state.VM { return &l.Record }
 
+// SetVerbose streams limactl create/start output to output. It is a no-op for
+// non-Lima test providers.
+func (l *Lifecycle) SetVerbose(output io.Writer) {
+	if output == nil {
+		return
+	}
+	if lima, ok := l.Provider.(Lima); ok {
+		lima.Verbose = true
+		lima.Stream = output
+		l.Provider = lima
+	}
+}
+
 func (l *Lifecycle) fillRecord() {
 	l.Record.Provider = "lima"
 	l.Record.Instance = instance(l.Lima)

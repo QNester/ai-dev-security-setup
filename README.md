@@ -136,6 +136,9 @@ sudo sandboxctl install --cli claude,opencode --backend vm \
   --linux-artifact "$PWD/dist/sandboxctl-linux-arm64" --yes
 ```
 
+Add `--verbose` to stream `limactl create/start` output; the first run can spend
+several minutes downloading the pinned Ubuntu image and booting the guest.
+
 The host creates a named Lima instance, mounts only the host shared tree at a
 guest-only path, installs the Linux artifact at
 `/usr/local/libexec/sandboxctl-guest`, and saves both the host state and the

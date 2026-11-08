@@ -584,11 +584,14 @@ func (a *App) runInstall(ctx context.Context, args []string) error {
 	store := state.Store{Path: cfg.StatePath}
 	if resolvedBackend == "vm" {
 		lifecycle := a.vmLifecycle(cfg, state.VM{}, vmOptions, skipCLI)
+		if common.verbose {
+			lifecycle.SetVerbose(a.Stderr)
+		}
 		value := plan.VMInstall(cfg, plan.VMDeps{
 			Host: lifecycle, Launchers: backends.Launchers, Store: store,
 			Platform: a.Platform, Backend: resolvedBackend,
 		})
-		if _, err := a.executePlan(ctx, value, common.dryRun); err != nil {
+		if _, err := a.executePlan(ctx, value, common.dryRun, common.verbose); err != nil {
 			return err
 		}
 		return a.printPlan(value, common)
@@ -597,7 +600,7 @@ func (a *App) runInstall(ctx context.Context, args []string) error {
 		Backends: backends, Store: store,
 		Platform: a.Platform, Backend: resolvedBackend, SkipRuntime: skipCLI,
 	})
-	if _, err := a.executePlan(ctx, value, common.dryRun); err != nil {
+	if _, err := a.executePlan(ctx, value, common.dryRun, common.verbose); err != nil {
 		return err
 	}
 	return a.printPlan(value, common)
@@ -714,6 +717,9 @@ func (a *App) runStatePlan(ctx context.Context, operation string, args []string)
 			return errors.New("saved VM state is incomplete")
 		}
 		lifecycle := a.vmLifecycle(st.Config, *st.VM, vmOptions, skipCLI)
+		if common.verbose {
+			lifecycle.SetVerbose(a.Stderr)
+		}
 		if err := vm.ValidateConfig(a.vmLimaConfig(st.Config, *st.VM, vmOptions)); err != nil {
 			return usageError(fmt.Errorf("invalid saved VM configuration: %w", err))
 		}
@@ -736,7 +742,7 @@ func (a *App) runStatePlan(ctx context.Context, operation string, args []string)
 		} else {
 			value = plan.VMUninstall(st, vmDeps)
 		}
-		if _, err := a.executePlan(ctx, value, common.dryRun); err != nil {
+		if _, err := a.executePlan(ctx, value, common.dryRun, common.verbose); err != nil {
 			return err
 		}
 		return a.printPlan(value, common)
@@ -748,7 +754,7 @@ func (a *App) runStatePlan(ctx context.Context, operation string, args []string)
 	} else {
 		value = plan.Uninstall(st, deps)
 	}
-	if _, err := a.executePlan(ctx, value, common.dryRun); err != nil {
+	if _, err := a.executePlan(ctx, value, common.dryRun, common.verbose); err != nil {
 		return err
 	}
 	return a.printPlan(value, common)
@@ -845,6 +851,9 @@ func (a *App) runReview(ctx context.Context, args []string) error {
 				reviewCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 				defer cancel()
 				lifecycle := a.vmLifecycle(st.Config, *st.VM, vmFlags{}, false)
+				if common.verbose {
+					lifecycle.SetVerbose(a.Stderr)
+				}
 				return lifecycle.Review(reviewCtx, fs.Arg(0), a.Stdout, a.Stderr)
 			}
 		}
@@ -942,6 +951,9 @@ func (a *App) runEnter(ctx context.Context, args []string) error {
 			}
 		}
 		lifecycle := a.vmLifecycle(st.Config, *st.VM, vmFlags{}, false)
+		if common.verbose {
+			lifecycle.SetVerbose(a.Stderr)
+		}
 		return lifecycle.Enter(ctx, tool, startDir, fs.Args(), a.Stdin, a.Stdout, a.Stderr)
 	}
 	if a.Platform == "darwin" && st.Backend != "seatbelt" {
@@ -1221,9 +1233,14 @@ func (a *App) stateStore(common commonFlags) (state.Store, error) {
 	return state.Store{Path: a.statePath(common)}, nil
 }
 
-func (a *App) executePlan(ctx context.Context, value plan.Plan, dryRun bool) (plan.Result, error) {
+func (a *App) executePlan(ctx context.Context, value plan.Plan, dryRun, verbose bool) (plan.Result, error) {
 	if dryRun {
 		return plan.Execute(ctx, value, true)
+	}
+	if verbose {
+		return plan.ExecuteWithProgress(ctx, value, false, func(phase, name string) {
+			fmt.Fprintf(a.Stderr, "==> %s: %s\n", phase, name)
+		})
 	}
 	spin := a.startSpinner(value.Operation + ": starting")
 	defer spin.Stop()

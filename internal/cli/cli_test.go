@@ -310,3 +310,20 @@ func TestVersionJSON(t *testing.T) {
 		t.Fatalf("missing version: %v", info)
 	}
 }
+
+func TestExecutePlanVerbosePrintsActionNames(t *testing.T) {
+	app, _, stderr := testApp()
+	value := plan.Plan{Operation: "install", Actions: []plan.Action{
+		plan.FuncAction{
+			Description: "stream lima output",
+			ApplyFunc:   func(context.Context) error { return nil },
+		},
+	}}
+	if _, err := app.executePlan(context.Background(), value, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr.String(), "==> apply: stream lima output") ||
+		!strings.Contains(stderr.String(), "==> verify: stream lima output") {
+		t.Fatalf("verbose progress missing: %q", stderr.String())
+	}
+}

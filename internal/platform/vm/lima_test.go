@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -13,11 +14,13 @@ import (
 
 type fakeRunner struct {
 	commands [][]string
+	full     []runner.Command
 	run      func(runner.Command) (runner.Result, error)
 }
 
 func (f *fakeRunner) Run(_ context.Context, command runner.Command) (runner.Result, error) {
 	f.commands = append(f.commands, append([]string{command.Path}, command.Args...))
+	f.full = append(f.full, command)
 	if f.run != nil {
 		return f.run(command)
 	}
@@ -111,6 +114,30 @@ func TestLimaDeletesNewInstanceThatViolatesPolicy(t *testing.T) {
 	last := fake.commands[len(fake.commands)-1]
 	if strings.Join(last, " ") != "/opt/homebrew/bin/limactl delete --force sandboxctl" {
 		t.Fatalf("unsafe instance was not removed: %v", fake.commands)
+	}
+}
+
+func TestLimaVerboseStreamsCreateAndStart(t *testing.T) {
+	fake := &fakeRunner{}
+	value := limaDeps(fake)
+	var output bytes.Buffer
+	value.Verbose = true
+	value.Stream = &output
+
+	if err := value.run(context.Background(), "start", "--name", "sandboxctl", "--tty=false"); err != nil {
+		t.Fatal(err)
+	}
+	last := fake.full[len(fake.full)-1]
+	if last.Stdout == nil || last.Stderr == nil {
+		t.Fatalf("start output was not streamed: %+v", last)
+	}
+
+	if err := value.run(context.Background(), "list", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	last = fake.full[len(fake.full)-1]
+	if last.Stdout != nil || last.Stderr != nil {
+		t.Fatalf("non-start output was streamed: %+v", last)
 	}
 }
 
