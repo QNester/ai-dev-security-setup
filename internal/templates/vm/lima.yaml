@@ -3,8 +3,6 @@
 cpus: {{.CPUs}}
 memory: {{.Memory}}
 disk: {{.Disk}}
-user:
-  passwordlessSudo: true
 images:
   - location: {{printf "%q" .ImageURL}}
     arch: "{{.Arch}}"

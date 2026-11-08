@@ -81,9 +81,6 @@ func TestLimaEnsureCreatesInstanceConfig(t *testing.T) {
 	if !strings.Contains(config, "mountPoint: \"/home/sandbox-owner/Developer\"") {
 		t.Fatalf("missing guest mount point:\n%s", config)
 	}
-	if !strings.Contains(config, "passwordlessSudo: true") {
-		t.Fatalf("missing passwordless sudo policy:\n%s", config)
-	}
 	if len(fake.commands) != 4 || fake.commands[0][1] != "--version" ||
 		fake.commands[2][1] != "create" || fake.commands[3][1] != "list" {
 		t.Fatalf("commands=%v", fake.commands)
