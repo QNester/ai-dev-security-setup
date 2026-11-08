@@ -177,6 +177,25 @@ func TestLimaStartSkipsCreateForExistingInstance(t *testing.T) {
 	}
 }
 
+func TestLimaStartSkipsAlreadyRunningInstance(t *testing.T) {
+	fake := &fakeRunner{run: func(command runner.Command) (runner.Result, error) {
+		if command.Args[0] == "list" {
+			return runner.Result{Stdout: `{"name":"sandboxctl","status":"Running","config":{"mounts":[{"location":"/shared","mountPoint":"/shared","writable":true}]}}` + "\n"}, nil
+		}
+		return runner.Result{}, nil
+	}}
+	if err := (limaDeps(fake)).Start(context.Background(), Config{SharedDir: "/shared"}); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"/opt/homebrew/bin/limactl", "--version"},
+		{"/opt/homebrew/bin/limactl", "list", "--json"},
+	}
+	if !reflect.DeepEqual(fake.commands, want) {
+		t.Fatalf("commands=%v want=%v", fake.commands, want)
+	}
+}
+
 func TestLimaRejectsExistingInstanceWithUnexpectedMount(t *testing.T) {
 	fake := &fakeRunner{run: func(command runner.Command) (runner.Result, error) {
 		if command.Args[0] == "list" {

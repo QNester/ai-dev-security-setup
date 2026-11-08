@@ -64,6 +64,7 @@ type Config struct {
 // existing instance still enforces the sandbox mount policy.
 type InstanceInfo struct {
 	Name   string      `json:"name"`
+	Status string      `json:"status"`
 	Arch   string      `json:"arch"`
 	Config *LimaConfig `json:"config"`
 }
@@ -181,72 +182,81 @@ func versionAtLeast(got, want string) bool {
 }
 
 func (l Lima) Ensure(ctx context.Context, cfg Config) error {
+	_, err := l.ensure(ctx, cfg)
+	return err
+}
+
+func (l Lima) ensure(ctx context.Context, cfg Config) (*InstanceInfo, error) {
 	if err := l.Available(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if cfg.SharedDir == "" || !filepath.IsAbs(cfg.SharedDir) {
-		return errors.New("VM shared directory must be absolute")
+		return nil, errors.New("VM shared directory must be absolute")
 	}
 	info, err := l.Inspect(ctx, cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info != nil {
 		if err := verifyInstance(cfg, *info); err != nil {
-			return fmt.Errorf("Lima instance violates the VM policy: %w", err)
+			return nil, fmt.Errorf("Lima instance violates the VM policy: %w", err)
 		}
-		return nil
+		return info, nil
 	}
 	data, err := renderLimaConfig(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	file, err := os.CreateTemp("", "sandboxctl-lima-*.yaml")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	path := file.Name()
 	defer os.Remove(path)
 	if err := file.Chmod(0o600); err != nil {
 		file.Close()
-		return err
+		return nil, err
 	}
 	if _, err := file.Write(data); err != nil {
 		file.Close()
-		return err
+		return nil, err
 	}
 	if err := file.Close(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := chownToOwner(path, l.Owner); err != nil {
-		return err
+		return nil, err
 	}
 	if err := l.run(ctx, "create", "--name", instance(cfg), "--tty=false", path); err != nil {
-		return err
+		return nil, err
 	}
 	// limactl merges user-level default/override files and base templates into
 	// the new instance. Inspect the effective config instead of trusting the
 	// rendered template, and remove a VM that violates the mount policy.
 	created, err := l.Inspect(ctx, cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if created == nil {
-		return errors.New("limactl reported success but the instance is missing")
+		return nil, errors.New("limactl reported success but the instance is missing")
 	}
 	if err := verifyInstance(cfg, *created); err != nil {
 		cleanupErr := l.run(ctx, "delete", "--force", instance(cfg))
 		if cleanupErr != nil {
-			return fmt.Errorf("new Lima instance violates the VM policy: %w (cleanup failed: %v)", err, cleanupErr)
+			return nil, fmt.Errorf("new Lima instance violates the VM policy: %w (cleanup failed: %v)", err, cleanupErr)
 		}
-		return fmt.Errorf("new Lima instance violates the VM policy: %w", err)
+		return nil, fmt.Errorf("new Lima instance violates the VM policy: %w", err)
 	}
-	return nil
+	return created, nil
 }
 
 func (l Lima) Start(ctx context.Context, cfg Config) error {
-	if err := l.Ensure(ctx, cfg); err != nil {
+	info, err := l.ensure(ctx, cfg)
+	if err != nil {
 		return err
+	}
+	if info.Status == "Running" {
+		return nil
 	}
 	return l.run(ctx, "start", "--name", instance(cfg), "--tty=false")
 }
