@@ -174,15 +174,13 @@ func TestVerifyInstancePolicies(t *testing.T) {
 	yes, no := true, false
 	mountPoint := guest
 	valid := func() InstanceInfo {
-		value := InstanceInfo{
+		return InstanceInfo{
 			Name: "sandboxctl",
 			Arch: "aarch64",
 			Config: &LimaConfig{Mounts: []MountInfo{{
 				Location: shared, MountPoint: &mountPoint, Writable: &yes,
 			}}},
 		}
-		value.Config.User.PasswordlessSudo = &yes
-		return value
 	}
 	if err := verifyInstance(cfg, valid()); err != nil {
 		t.Fatalf("valid instance rejected: %v", err)
@@ -192,12 +190,6 @@ func TestVerifyInstancePolicies(t *testing.T) {
 		mutate func(*InstanceInfo)
 		want   string
 	}{
-		{"missing sudo", func(info *InstanceInfo) {
-			info.Config.User.PasswordlessSudo = nil
-		}, "passwordless sudo"},
-		{"sudo disabled", func(info *InstanceInfo) {
-			info.Config.User.PasswordlessSudo = &no
-		}, "passwordless sudo"},
 		{"missing config", func(info *InstanceInfo) {
 			info.Config = nil
 		}, "did not report the instance configuration"},
@@ -217,6 +209,12 @@ func TestVerifyInstancePolicies(t *testing.T) {
 			info := valid()
 			tc.mutate(&info)
 			err := verifyInstance(cfg, info)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("unexpected error: %v", err)
 			}

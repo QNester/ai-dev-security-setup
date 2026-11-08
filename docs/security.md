@@ -59,8 +59,9 @@ identity, and fixed guest paths, so uninstall does not trust current flags. The
 guest mounts only the selected shared tree at a guest-only path; the host home,
 Docker socket, and arbitrary host paths are not mounted. Before reusing an
 instance, the host inspects Lima's effective configuration and rejects an
-instance whose architecture differs, whose guest user lacks passwordless sudo, or
-that has any mount other than one writable shared-tree mount. `enter` and
+instance whose architecture differs or that has any mount other than one
+writable shared-tree mount. Before guest lifecycle commands it probes
+passwordless sudo inside the guest with `sudo -n true`. `enter` and
 `review` accept only paths inside the selected shared tree. Install and update
 verify the guest binary digest and build identity after activation. The VM path
 is still experimental because writable virtiofs/9p permission mapping and a

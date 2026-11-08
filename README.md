@@ -142,8 +142,9 @@ guest-only path, installs the Linux artifact at
 exact Linux guest configuration. `update`, `uninstall`, `enter`, and `review`
 reuse that state. `enter` and `review` accept only paths inside the selected
 shared tree. Before reusing an instance, the host verifies Lima's effective
-configuration: one writable shared-tree mount at the guest path, the expected
-architecture, and passwordless sudo for guest lifecycle commands.
+configuration: one writable shared-tree mount at the guest path and the expected
+architecture. Before guest lifecycle commands it probes passwordless sudo inside
+the guest with `sudo -n true`.
 `uninstall --keep-vm` removes the guest lifecycle but keeps the
 Lima instance for debugging. Artifact version, architecture (ELF), and optional
 SHA-256 pinning are checked before any guest mutation; `--linux-artifact-sha256`

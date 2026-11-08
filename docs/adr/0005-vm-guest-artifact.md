@@ -52,10 +52,10 @@ Host state records the provider, instance, synthetic guest owner, fixed guest
 paths, artifact identity, and the exact Linux guest config. The guest lifecycle
 runs as argv-only `sudo` commands through `limactl shell`; `limactl` itself runs
 as the workstation owner. The host rejects a reused instance unless Lima's
-effective configuration matches the expected architecture, enables passwordless
-sudo for guest lifecycle commands, and exposes exactly one writable shared-tree
-mount at the guest path; a newly created instance that violates this policy is
-deleted. `enter` and `review` map only paths inside the host shared tree into the
+effective configuration matches the expected architecture and exposes exactly
+one writable shared-tree mount at the guest path; the guest lifecycle probes
+passwordless sudo with `sudo -n true` before mutation, and a newly created
+instance that violates the mount policy is deleted. `enter` and `review` map only paths inside the host shared tree into the
 guest. `uninstall` removes the guest lifecycle and deletes the
 instance unless `--keep-vm` is supplied. Rollback deletes a newly created
 instance and uninstalls a partially applied guest lifecycle.

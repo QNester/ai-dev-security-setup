@@ -170,6 +170,17 @@ func TestLifecycleVerifyInstalledDetectsIdentityMismatch(t *testing.T) {
 	}
 }
 
+func TestLifecycleRequiresPasswordlessSudo(t *testing.T) {
+	value, fake := lifecycleFixture(t)
+	fake.errs = map[string]error{
+		"-n /bin/true": errors.New("sudo requires a password"),
+	}
+	if _, err := value.Ensure(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "passwordless sudo") {
+		t.Fatalf("missing passwordless sudo was accepted: %v", err)
+	}
+}
+
 func TestLifecycleRequiresSharedTreeMount(t *testing.T) {
 	value, fake := lifecycleFixture(t)
 	fake.errs = map[string]error{

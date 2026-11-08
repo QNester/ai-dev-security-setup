@@ -66,9 +66,6 @@ type InstanceInfo struct {
 
 type LimaConfig struct {
 	Mounts []MountInfo `json:"mounts"`
-	User   struct {
-		PasswordlessSudo *bool `json:"passwordlessSudo"`
-	} `json:"user"`
 }
 
 type MountInfo struct {
@@ -343,9 +340,6 @@ func verifyInstance(cfg Config, info InstanceInfo) error {
 	}
 	if info.Config == nil {
 		return errors.New("limactl did not report the instance configuration; the instance may be broken or Lima may be too old")
-	}
-	if info.Config.User.PasswordlessSudo == nil || !*info.Config.User.PasswordlessSudo {
-		return errors.New("Lima instance does not allow passwordless sudo for guest lifecycle commands")
 	}
 	expectedMountPoint := cfg.GuestSharedDir
 	if expectedMountPoint == "" {

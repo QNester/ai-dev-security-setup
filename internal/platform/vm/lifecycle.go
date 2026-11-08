@@ -260,6 +260,9 @@ func (l *Lifecycle) Ensure(ctx context.Context) (bool, error) {
 }
 
 func (l *Lifecycle) ensureGuestOwner(ctx context.Context) error {
+	if err := l.checkGuestSudo(ctx); err != nil {
+		return err
+	}
 	if _, err := l.guestOutput(ctx, []string{guestID, "-u", GuestOwner}); err != nil {
 		if _, err := l.guestOutput(ctx, []string{
 			guestUseradd, "--create-home", "--shell", "/bin/bash", GuestOwner,
@@ -625,6 +628,26 @@ func (l *Lifecycle) guestOutput(ctx context.Context, argv []string) (runner.Resu
 	return l.Provider.Output(ctx, l.Lima, ShellOptions{
 		Dir: "/", Argv: l.withSudo(argv),
 	})
+}
+
+// checkGuestSudo proves that guest lifecycle commands can run without an
+// interactive password prompt. The effective Lima config may omit
+// user.passwordlessSudo, so the functional probe is authoritative.
+func (l *Lifecycle) checkGuestSudo(ctx context.Context) error {
+	result, err := l.Provider.Output(ctx, l.Lima, ShellOptions{
+		Dir: "/", Argv: []string{guestSudo, "-n", "/bin/true"},
+	})
+	if err != nil {
+		detail := strings.TrimSpace(result.Stderr)
+		if detail == "" {
+			detail = strings.TrimSpace(result.Stdout)
+		}
+		if detail != "" {
+			return fmt.Errorf("guest passwordless sudo check failed: %w: %s", err, detail)
+		}
+		return fmt.Errorf("guest passwordless sudo check failed: %w", err)
+	}
+	return nil
 }
 
 func (l *Lifecycle) withSudo(argv []string) []string {
