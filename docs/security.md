@@ -53,7 +53,7 @@ Lima guest. The artifact is checked as an executable ELF binary for the guest
 architecture, pinned by optional SHA-256, installed under root-owned guest paths,
 and compared with the host build identity before any guest mutation. `limactl`
 is executed as the workstation owner, not root, and must be version 1.0 or
-newer. The Ubuntu cloud image is pinned to a dated release with per-architecture
+newer. The Ubuntu 24.04 minimal cloud image is pinned to a dated release with per-architecture
 digests. Host state stores the exact Linux guest config, instance name, artifact
 identity, and fixed guest paths, so uninstall does not trust current flags. The
 guest mounts only the selected shared tree at a guest-only path; the host home,

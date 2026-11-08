@@ -137,7 +137,7 @@ sudo sandboxctl install --cli claude,opencode --backend vm \
 ```
 
 Add `--verbose` to stream `limactl create/start` output; the first run can spend
-several minutes downloading the pinned Ubuntu image and booting the guest.
+several minutes downloading the pinned Ubuntu 24.04 minimal image and booting the guest.
 
 The host creates a named Lima instance, mounts only the host shared tree at a
 guest-only path, installs the Linux artifact at
@@ -154,7 +154,7 @@ SHA-256 pinning are checked before any guest mutation; `--linux-artifact-sha256`
 accepts an expected digest, and install/update verify the guest artifact identity
 again after activation. Lima 1.0 or newer is required.
 
-The Ubuntu cloud image is pinned to a dated 24.04 release with per-architecture
+The Ubuntu 24.04 minimal cloud image is pinned to a dated release with per-architecture
 SHA-256 digests instead of a rolling URL.
 
 The VM lifecycle is experimental. In particular, writable virtiofs/9p

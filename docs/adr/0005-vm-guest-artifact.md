@@ -45,7 +45,7 @@ an executable ELF binary for the guest architecture, may be pinned with
 `/usr/local/libexec/sandboxctl-guest` inside the guest. The host verifies the
 guest SHA-256 and runs `sandboxctl version --json`; the build version and VCS
 revision must match the host binary. Lima 1.0 or newer is required, and the
-Ubuntu 24.04 cloud image is pinned to a dated release with per-architecture
+Ubuntu 24.04 minimal cloud image is pinned to a dated release with per-architecture
 digests.
 
 Host state records the provider, instance, synthetic guest owner, fixed guest

@@ -69,7 +69,7 @@ func TestLimaEnsureCreatesInstanceConfig(t *testing.T) {
 	if !strings.Contains(config, "/Users/alice/Developer") || strings.Contains(config, "location: \"~\"") {
 		t.Fatalf("unexpected lima config:\n%s", config)
 	}
-	if !strings.Contains(config, "ubuntu-24.04-server-cloudimg-arm64.img") || strings.Contains(config, "cloudimg-aarch64") {
+	if !strings.Contains(config, "ubuntu-24.04-minimal-cloudimg-arm64.img") || strings.Contains(config, "cloudimg-aarch64") {
 		t.Fatalf("unexpected image URL:\n%s", config)
 	}
 	if !strings.Contains(config, ubuntuImageDigests["arm64"]) {

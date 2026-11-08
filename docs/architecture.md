@@ -100,7 +100,7 @@ tree at a fixed guest-only path and never mounts the host home.
 1. verifies that `limactl` is present and at least version 1.0, and that the
    Linux artifact is a regular ELF executable for the guest architecture with an
    optional SHA-256 pin;
-2. creates or starts the instance from a dated Ubuntu 24.04 cloud image pinned
+2. creates or starts the instance from a dated Ubuntu 24.04 minimal cloud image pinned
    by per-architecture digest, and provisions only a synthetic guest owner;
 3. copies the artifact and a strict Linux guest config, installs them under
    root-owned paths, and verifies the guest artifact's SHA-256 and build

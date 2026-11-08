@@ -29,13 +29,17 @@ const MinLimaVersion = "1.0.0"
 
 var limaVersionPattern = regexp.MustCompile(`([0-9]+)\.([0-9]+)(?:\.([0-9]+))?`)
 
-// The Ubuntu cloud image is pinned to a dated release and per-architecture
-// digest so a re-released rolling image cannot silently change the guest.
+// The Ubuntu 24.04 minimal cloud image is pinned to a dated release and
+// per-architecture digest so a re-released rolling image cannot silently
+// change the guest. The minimal image is substantially smaller than the server
+// cloud image; the Linux installer adds the few missing tooling packages.
 const ubuntuCloudRelease = "release-20261017"
 
+const ubuntuImageBase = "https://cloud-images.ubuntu.com/minimal/releases/noble"
+
 var ubuntuImageDigests = map[string]string{
-	"amd64": "sha256:04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94",
-	"arm64": "sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e",
+	"amd64": "sha256:b3296484e362ba2e713489a5de6225c719d9500962bde25d15f2f21e512c7658",
+	"arm64": "sha256:11378ad399741da3884b4343a9b06c1a1bb3d8cb71e309a4a11cadc2b516d0f9",
 }
 
 var (
@@ -549,8 +553,8 @@ func renderLimaConfig(cfg Config) ([]byte, error) {
 		return nil, fmt.Errorf("no pinned Ubuntu image for architecture %q", imageArch)
 	}
 	imageURL := fmt.Sprintf(
-		"https://cloud-images.ubuntu.com/releases/24.04/%s/ubuntu-24.04-server-cloudimg-%s.img",
-		ubuntuCloudRelease, imageArch,
+		"%s/%s/ubuntu-24.04-minimal-cloudimg-%s.img",
+		ubuntuImageBase, ubuntuCloudRelease, imageArch,
 	)
 	memory := defaultString(cfg.Memory, "8GiB")
 	disk := defaultString(cfg.Disk, "60GiB")
