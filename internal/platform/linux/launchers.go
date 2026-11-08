@@ -40,6 +40,9 @@ func (l Launchers) Install(ctx context.Context, cfg config.Config) error {
 	if err := fsx.AtomicWriteFile(services.LibexecPath, data, 0o755); err != nil {
 		return fmt.Errorf("install sandboxctl: %w", err)
 	}
+	if err := os.MkdirAll(services.LauncherDir, 0o755); err != nil {
+		return fmt.Errorf("create launcher directory: %w", err)
+	}
 	if info, err := os.Lstat(services.LauncherDir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("launcher directory must be a real directory")
 	}
