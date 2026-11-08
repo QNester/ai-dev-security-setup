@@ -241,3 +241,72 @@ func TestSpinnerRendersAndClears(t *testing.T) {
 func errorsIsNotExist(err error) bool {
 	return err != nil && os.IsNotExist(err)
 }
+
+func TestVMInstallDryRun(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default("darwin", "alice", "/Users/alice")
+	cfg.StatePath = filepath.Join(dir, "state.json")
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, stdout, stderr := testApp()
+	app.Platform = "darwin"
+	app.Arch = "arm64"
+	code := app.Run(context.Background(), "sandboxctl", []string{
+		"install", "--config", configPath, "--backend", "vm", "--dry-run", "--json",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+	var result plan.Result
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(result.Steps, "\n")
+	if !strings.Contains(joined, "install the Linux guest lifecycle") {
+		t.Fatalf("unexpected VM plan: %v", result.Steps)
+	}
+}
+
+func TestVMInstallRejectsInvalidLimit(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default("darwin", "alice", "/Users/alice")
+	cfg.StatePath = filepath.Join(dir, "state.json")
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(configPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	app, _, stderr := testApp()
+	app.Platform = "darwin"
+	app.Arch = "arm64"
+	code := app.Run(context.Background(), "sandboxctl", []string{
+		"install", "--config", configPath, "--backend", "vm",
+		"--vm-memory", "not-a-size", "--dry-run", "--json",
+	})
+	if code != ExitUsage {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+}
+
+func TestVersionJSON(t *testing.T) {
+	app, stdout, stderr := testApp()
+	if code := app.Run(context.Background(), "sandboxctl", []string{"version", "--json"}); code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr.String())
+	}
+	var info map[string]any
+	if err := json.Unmarshal(stdout.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info["version"] == "" {
+		t.Fatalf("missing version: %v", info)
+	}
+}

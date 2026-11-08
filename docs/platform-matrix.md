@@ -11,7 +11,7 @@
 | Services | systemd | per-execution Seatbelt; launchd deferred | systemd in guest |
 | Review | validated fd, `ro-bind-data` | root-owned staging and SBPL | Linux review backend |
 | Isolation claim | host-level, best-effort network | reduced, best-effort | preferred strict mode |
-| Current status | Lifecycle and fd-based review implemented; real read-only probes; Ubuntu VM runs pending | Native lifecycle and staged review implemented best-effort; pf/launchd deferred | Lima provider foundation; Linux guest lifecycle pending |
+| Current status | Lifecycle and fd-based review implemented; real read-only probes; Ubuntu VM runs pending | Native lifecycle and staged review implemented best-effort; pf/launchd deferred | Experimental Lima lifecycle implemented: host orchestration, artifact/version pinning, guest install/update/uninstall, VM enter/review, state-driven cleanup; real mount/proxy runs pending |
 
 `--backend auto` selects Bubblewrap on Linux and VM on macOS. Selecting
 `--backend native` on macOS explicitly accepts reduced isolation. Absence of a
@@ -20,11 +20,15 @@ back to native Seatbelt.
 
 Linux native now mutates the host and implements descriptor-based review; both
 still need Ubuntu 22.04/24.04 VM runs. macOS native implements a best-effort
-lifecycle and staged Seatbelt review; pf/launchd services and the VM lifecycle
-are deferred. Integration targets listed above are requirements, not a claim of
+lifecycle and staged Seatbelt review. The macOS VM backend now runs a
+version-matched Linux artifact inside a disposable Lima guest, proxies lifecycle
+and interactive commands, and records both host and guest state. Its writable
+shared-tree permission mapping and controlled proxy still need real macOS
+verification. Integration targets listed above are requirements, not a claim of
 tested support today.
 
-Lima is the default and only automatically installable VM provider. UTM remains
-a manual alternative. Docker and Podman are not selected by `--backend auto` and
-are deferred to Phase 5 as explicit, separately validated providers; see
+Lima is the default and only provider with an automated VM lifecycle. UTM remains
+a manual alternative and does not satisfy `doctor --backend vm`. Docker and
+Podman are not selected by `--backend auto` and are deferred as explicit,
+separately validated providers; see
 [ADR 0004](adr/0004-container-providers-deferred-to-phase-5.md).

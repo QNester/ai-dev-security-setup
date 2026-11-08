@@ -28,6 +28,26 @@ type State struct {
 	Launchers []Launcher    `json:"launchers,omitempty"`
 	Mounts    []Mount       `json:"mounts,omitempty"`
 	Backups   []Backup      `json:"backups"`
+	VM        *VM           `json:"vm,omitempty"`
+}
+
+// VM records the reusable Lima guest that owns the Linux-side lifecycle.
+// GuestConfig is the exact Linux configuration copied into the guest, so an
+// uninstall never depends on current host flags.
+type VM struct {
+	Provider       string        `json:"provider"`
+	Instance       string        `json:"instance"`
+	OwnerUser      string        `json:"owner_user"`
+	CPUs           int           `json:"cpus"`
+	Memory         string        `json:"memory"`
+	Disk           string        `json:"disk"`
+	GuestOwner     string        `json:"guest_owner"`
+	GuestSharedDir string        `json:"guest_shared_dir"`
+	GuestStatePath string        `json:"guest_state_path"`
+	ArtifactSHA256 string        `json:"artifact_sha256"`
+	Version        string        `json:"version"`
+	Revision       string        `json:"revision"`
+	GuestConfig    config.Config `json:"guest_config"`
 }
 
 type Created = base.Created

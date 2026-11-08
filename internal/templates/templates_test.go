@@ -34,8 +34,8 @@ func TestTemplatesRender(t *testing.T) {
 		"TmpRoot": "/var/lib/ai-sandbox/tmp", "SharedDir": "/home/alice/Developer",
 		"RuntimeRoot": "/opt/ai-tools", "ReviewDir": "/private/var/review",
 		"ReviewPath": "/private/var/review/input", "TmpRule": "", "NetworkRules": "",
-		"Arch": "aarch64", "CPUs": 4, "Memory": "8GiB", "Disk": "60GiB",
-		"MountHome": false,
+		"Arch": "aarch64", "ImageArch": "arm64", "CPUs": 4, "Memory": "8GiB", "Disk": "60GiB",
+		"MountPoint": "/home/sandbox-owner/Developer",
 	}
 	for _, name := range templateFiles {
 		t.Run(name, func(t *testing.T) {

@@ -3,13 +3,12 @@
 cpus: {{.CPUs}}
 memory: {{.Memory}}
 disk: {{.Disk}}
+user:
+  passwordlessSudo: true
 images:
-  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-{{.Arch}}.img"
+  - location: "https://cloud-images.ubuntu.com/releases/24.04/release/ubuntu-24.04-server-cloudimg-{{.ImageArch}}.img"
     arch: "{{.Arch}}"
 mounts:
-  - location: "{{.SharedDir}}"
+  - location: {{printf "%q" .SharedDir}}
+    mountPoint: {{printf "%q" .MountPoint}}
     writable: true
-{{- if .MountHome}}
-  - location: "~"
-    writable: false
-{{- end}}

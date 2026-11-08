@@ -21,6 +21,7 @@ type Deps struct {
 	Platform    string
 	Backend     string
 	SkipRuntime bool
+	VM          *state.VM
 }
 
 func Install(cfg config.Config, options ...Deps) Plan {
@@ -349,6 +350,16 @@ func snapshot(cfg config.Config, previous state.State, deps Deps) state.State {
 		Runtime:   state.Runtime{Path: cfg.RuntimeRoot, CLIs: cfg.CLIs},
 		Launchers: launchers,
 		Backups:   previous.Backups,
+		VM:        deps.VM,
+	}
+	if platform == "darwin" && backend == "vm" {
+		result.Shared = state.Shared{Path: cfg.SharedDir, ACL: "vm"}
+		if deps.VM != nil {
+			result.Mounts = []state.Mount{{
+				Source: cfg.SharedDir, Target: deps.VM.GuestSharedDir, Options: []string{"writable"},
+			}}
+		}
+		return result
 	}
 	if platform == "darwin" {
 		result.Shared = state.Shared{Path: cfg.SharedDir, ACL: "chmod"}

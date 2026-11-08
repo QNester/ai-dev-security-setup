@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strings"
 	"text/template"
@@ -20,35 +22,80 @@ import (
 
 const DefaultInstance = "sandboxctl"
 
+var (
+	limaSizePattern     = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:[KMGT]i?B?)?$`)
+	limaInstancePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+)
+
 // Config describes a Lima guest. It is intentionally small: the guest runs the
 // existing Linux backend once the Linux artifact is available.
 type Config struct {
-	Instance   string
-	Arch       string
-	CPUs       int
-	Memory     string
-	Disk       string
-	SharedDir  string
-	MountHome  bool
-	GuestReady bool
+	Instance       string
+	Arch           string
+	CPUs           int
+	Memory         string
+	Disk           string
+	SharedDir      string
+	GuestSharedDir string
+	GuestReady     bool
+}
+
+// InstanceInfo is the subset of "limactl list --json" needed to verify that an
+// existing instance still enforces the sandbox mount policy.
+type InstanceInfo struct {
+	Name   string      `json:"name"`
+	Arch   string      `json:"arch"`
+	Config *LimaConfig `json:"config"`
+}
+
+type LimaConfig struct {
+	Mounts []MountInfo `json:"mounts"`
+	User   struct {
+		PasswordlessSudo *bool `json:"passwordlessSudo"`
+	} `json:"user"`
+}
+
+type MountInfo struct {
+	Location   string  `json:"location"`
+	MountPoint *string `json:"mountPoint"`
+	Writable   *bool   `json:"writable"`
+}
+
+// ShellOptions describes one argv-only guest command.
+type ShellOptions struct {
+	Dir    string
+	Env    []string
+	Argv   []string
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	TTY    bool
 }
 
 type Provider interface {
 	Name() string
 	Available(context.Context) error
+	Exists(context.Context, Config) (bool, error)
 	Ensure(context.Context, Config) error
 	Start(context.Context, Config) error
 	Stop(context.Context, Config) error
 	Delete(context.Context, Config) error
-	Shell(context.Context, Config, string, []string, []string) error
+	Shell(context.Context, Config, ShellOptions) error
+	Output(context.Context, Config, ShellOptions) (runner.Result, error)
 	Copy(context.Context, Config, string, string) error
 }
 
 // Lima implements Provider through limactl. All commands are argv based; no
 // shell wrapper is generated.
+//
+// When Owner is set and the process is root, limactl is executed through
+// "sudo -u Owner". Lima instances belong to the workstation owner, not root.
 type Lima struct {
 	Runner   runner.Runner
 	LookPath func(string) (string, error)
+	Owner    string
+	EUID     int
+	Root     bool
 }
 
 func (Lima) Name() string { return "lima" }
@@ -67,7 +114,14 @@ func (l Lima) Ensure(ctx context.Context, cfg Config) error {
 	if cfg.SharedDir == "" || !filepath.IsAbs(cfg.SharedDir) {
 		return errors.New("VM shared directory must be absolute")
 	}
-	if l.exists(ctx, instance(cfg)) {
+	info, err := l.Inspect(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if info != nil {
+		if err := verifyInstance(cfg, *info); err != nil {
+			return fmt.Errorf("Lima instance violates the VM policy: %w", err)
+		}
 		return nil
 	}
 	data, err := renderLimaConfig(cfg)
@@ -91,7 +145,30 @@ func (l Lima) Ensure(ctx context.Context, cfg Config) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return l.run(ctx, "create", "--name", instance(cfg), path)
+	if err := chownToOwner(path, l.Owner); err != nil {
+		return err
+	}
+	if err := l.run(ctx, "create", "--name", instance(cfg), "--tty=false", path); err != nil {
+		return err
+	}
+	// limactl merges user-level default/override files and base templates into
+	// the new instance. Inspect the effective config instead of trusting the
+	// rendered template, and remove a VM that violates the mount policy.
+	created, err := l.Inspect(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if created == nil {
+		return errors.New("limactl reported success but the instance is missing")
+	}
+	if err := verifyInstance(cfg, *created); err != nil {
+		cleanupErr := l.run(ctx, "delete", "--force", instance(cfg))
+		if cleanupErr != nil {
+			return fmt.Errorf("new Lima instance violates the VM policy: %w (cleanup failed: %v)", err, cleanupErr)
+		}
+		return fmt.Errorf("new Lima instance violates the VM policy: %w", err)
+	}
+	return nil
 }
 
 func (l Lima) Start(ctx context.Context, cfg Config) error {
@@ -109,23 +186,35 @@ func (l Lima) Delete(ctx context.Context, cfg Config) error {
 	return l.run(ctx, "delete", "--force", instance(cfg))
 }
 
-func (l Lima) Shell(ctx context.Context, cfg Config, dir string, env []string, argv []string) error {
-	if len(argv) == 0 {
-		return errors.New("guest command is required")
+func (l Lima) Shell(ctx context.Context, cfg Config, options ShellOptions) error {
+	_, err := l.Output(ctx, cfg, options)
+	return err
+}
+
+func (l Lima) Output(ctx context.Context, cfg Config, options ShellOptions) (runner.Result, error) {
+	if len(options.Argv) == 0 {
+		return runner.Result{}, errors.New("guest command is required")
 	}
+	dir := options.Dir
 	if dir == "" {
 		dir = "/"
 	}
 	if err := l.Start(ctx, cfg); err != nil {
-		return err
+		return runner.Result{}, err
 	}
-	args := []string{"shell", "--workdir", dir, instance(cfg), "--"}
-	if len(env) > 0 {
+	args := []string{"shell", "--workdir", dir}
+	if options.TTY {
+		args = append(args, "--tty=true")
+	} else {
+		args = append(args, "--tty=false")
+	}
+	args = append(args, instance(cfg), "--")
+	if len(options.Env) > 0 {
 		args = append(args, "/usr/bin/env", "-i")
-		args = append(args, env...)
+		args = append(args, options.Env...)
 	}
-	args = append(args, argv...)
-	return l.run(ctx, args...)
+	args = append(args, options.Argv...)
+	return l.runCommand(ctx, options, args...)
 }
 
 func (l Lima) Copy(ctx context.Context, cfg Config, source, target string) error {
@@ -138,36 +227,114 @@ func (l Lima) Copy(ctx context.Context, cfg Config, source, target string) error
 	return l.run(ctx, "copy", source, instance(cfg)+":"+target)
 }
 
-func (l Lima) exists(ctx context.Context, name string) bool {
+func (l Lima) Exists(ctx context.Context, cfg Config) (bool, error) {
+	info, err := l.Inspect(ctx, cfg)
+	if err != nil {
+		return false, err
+	}
+	return info != nil, nil
+}
+
+// Inspect returns nil without an error when the instance does not exist.
+func (l Lima) Inspect(ctx context.Context, cfg Config) (*InstanceInfo, error) {
 	result, err := l.runResult(ctx, "list", "--json")
 	if err != nil {
-		return false
+		return nil, err
 	}
-	var values []struct {
-		Name string `json:"name"`
+	instances, err := parseInstances(result.Stdout)
+	if err != nil {
+		return nil, err
 	}
-	if json.Unmarshal([]byte(result.Stdout), &values) != nil {
-		return false
-	}
-	for _, value := range values {
-		if value.Name == name {
-			return true
+	for i := range instances {
+		if instances[i].Name == instance(cfg) {
+			return &instances[i], nil
 		}
 	}
-	return false
+	return nil, nil
+}
+
+// Verify rejects an existing instance whose effective configuration mounts
+// anything other than the selected shared tree. Lima merges user-level default
+// and override files into an instance, so the rendered template alone is not
+// enough to prove that the host home is absent.
+func (l Lima) Verify(ctx context.Context, cfg Config) error {
+	info, err := l.Inspect(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if info == nil {
+		return errors.New("Lima instance is missing")
+	}
+	return verifyInstance(cfg, *info)
+}
+
+func verifyInstance(cfg Config, info InstanceInfo) error {
+	arch := defaultArch(cfg.Arch)
+	if info.Arch != "" && info.Arch != arch {
+		return fmt.Errorf("Lima instance architecture %q does not match %q", info.Arch, arch)
+	}
+	if info.Config == nil {
+		return errors.New("limactl did not report the instance configuration; the instance may be broken or Lima may be too old")
+	}
+	if info.Config.User.PasswordlessSudo == nil || !*info.Config.User.PasswordlessSudo {
+		return errors.New("Lima instance does not allow passwordless sudo for guest lifecycle commands")
+	}
+	expectedMountPoint := cfg.GuestSharedDir
+	if expectedMountPoint == "" {
+		expectedMountPoint = cfg.SharedDir
+	}
+	if len(info.Config.Mounts) != 1 {
+		return fmt.Errorf(
+			"Lima instance must mount exactly the shared tree, but it has %d mounts",
+			len(info.Config.Mounts),
+		)
+	}
+	mount := info.Config.Mounts[0]
+	if filepath.Clean(mount.Location) != filepath.Clean(cfg.SharedDir) {
+		return fmt.Errorf("Lima instance mounts %q instead of the shared tree %q", mount.Location, cfg.SharedDir)
+	}
+	if mount.MountPoint == nil || filepath.Clean(*mount.MountPoint) != filepath.Clean(expectedMountPoint) {
+		return fmt.Errorf("Lima instance does not mount the shared tree at %q", expectedMountPoint)
+	}
+	if mount.Writable == nil || !*mount.Writable {
+		return errors.New("Lima shared-tree mount is not writable")
+	}
+	return nil
+}
+
+// parseInstances accepts both the JSON Lines emitted by "limactl list --json"
+// and a single JSON array used by older releases.
+func parseInstances(stdout string) ([]InstanceInfo, error) {
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var values []InstanceInfo
+		if err := json.Unmarshal([]byte(trimmed), &values); err != nil {
+			return nil, fmt.Errorf("decode limactl list: %w", err)
+		}
+		return values, nil
+	}
+	decoder := json.NewDecoder(strings.NewReader(trimmed))
+	var values []InstanceInfo
+	for {
+		var value InstanceInfo
+		err := decoder.Decode(&value)
+		if errors.Is(err, io.EOF) {
+			return values, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode limactl list: %w", err)
+		}
+		values = append(values, value)
+	}
 }
 
 func (l Lima) limactl() (string, error) {
-	look := l.LookPath
-	if look == nil {
-		look = exec.LookPath
-	}
-	path, err := look("limactl")
+	path, err := l.lookPath("limactl")
 	if err != nil {
 		return "", fmt.Errorf("limactl is unavailable: %w", err)
-	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", fmt.Errorf("limactl resolved to an unsafe path %q", path)
 	}
 	return path, nil
 }
@@ -178,17 +345,45 @@ func (l Lima) run(ctx context.Context, args ...string) error {
 }
 
 func (l Lima) runResult(ctx context.Context, args ...string) (runner.Result, error) {
+	return l.runCommand(ctx, ShellOptions{}, args...)
+}
+
+func (l Lima) runCommand(ctx context.Context, options ShellOptions, args ...string) (runner.Result, error) {
 	path, err := l.limactl()
 	if err != nil {
 		return runner.Result{}, err
+	}
+	operation := ""
+	if len(args) > 0 {
+		operation = args[0]
+	}
+	env := []string{"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"}
+	if term := os.Getenv("TERM"); term != "" {
+		env = append(env, "TERM="+term)
+	}
+	if l.ownerMode() {
+		sudo, err := l.lookPath("sudo")
+		if err != nil {
+			return runner.Result{}, fmt.Errorf("sudo is required to run limactl as %s: %w", l.Owner, err)
+		}
+		// -H makes sudo set HOME to the owner's home so Lima uses the owner's
+		// LIMA_HOME instead of /var/root/.lima. Preserve PATH so limactl can
+		// find Homebrew QEMU and SSH helpers under sudo's environment reset.
+		args = append([]string{"-H", "--preserve-env=PATH", "-u", l.Owner, "--", path}, args...)
+		path = sudo
+		env = append(env, "HOME="+l.ownerHome())
+	} else if home, err := os.UserHomeDir(); err == nil {
+		// limactl locates its instances through HOME even in an otherwise
+		// isolated environment.
+		env = append(env, "HOME="+home)
 	}
 	r := l.Runner
 	if r == nil {
 		r = runner.OSRunner{}
 	}
 	result, err := r.Run(ctx, runner.Command{
-		Path: path, Args: args,
-		Env:            []string{"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+		Path: path, Args: args, Env: env,
+		Stdin: options.Stdin, Stdout: options.Stdout, Stderr: options.Stderr,
 		MaxOutputBytes: 1024 * 1024,
 	})
 	if err != nil {
@@ -197,11 +392,59 @@ func (l Lima) runResult(ctx context.Context, args ...string) (runner.Result, err
 			detail = strings.TrimSpace(result.Stdout)
 		}
 		if detail != "" {
-			return result, fmt.Errorf("limactl %s: %w: %s", args[0], err, detail)
+			return result, fmt.Errorf("limactl %s: %w: %s", operation, err, detail)
 		}
-		return result, fmt.Errorf("limactl %s: %w", args[0], err)
+		return result, fmt.Errorf("limactl %s: %w", operation, err)
 	}
 	return result, nil
+}
+
+func (l Lima) ownerMode() bool {
+	if l.Owner == "" {
+		return false
+	}
+	if l.Root {
+		return true
+	}
+	euid := l.EUID
+	if euid == 0 {
+		euid = os.Geteuid()
+	}
+	return euid == 0
+}
+
+func (l Lima) ownerHome() string {
+	if l.Owner == "" {
+		return "/var/root"
+	}
+	return "/Users/" + l.Owner
+}
+
+func (l Lima) lookPath(name string) (string, error) {
+	look := l.LookPath
+	if look == nil {
+		look = exec.LookPath
+	}
+	path, err := look(name)
+	if err != nil {
+		// A root sudo session usually does not inherit the owner's Homebrew
+		// prefix. Probe the standard macOS locations explicitly.
+		for _, directory := range []string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"} {
+			candidate := filepath.Join(directory, name)
+			if info, statErr := os.Stat(candidate); statErr == nil &&
+				info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+				path, err = candidate, nil
+				break
+			}
+		}
+		if err != nil {
+			return "", fmt.Errorf("%s is unavailable: %w", name, err)
+		}
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", fmt.Errorf("%s resolved to an unsafe path %q", name, path)
+	}
+	return path, nil
 }
 
 func instance(cfg Config) string {
@@ -216,15 +459,51 @@ func renderLimaConfig(cfg Config) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !limaInstancePattern.MatchString(instance(cfg)) {
+		return nil, errors.New("VM instance must be a valid Lima instance name")
+	}
+	mountPoint := cfg.GuestSharedDir
+	if mountPoint == "" {
+		mountPoint = cfg.SharedDir
+	}
+	arch := defaultArch(cfg.Arch)
+	imageArch := "amd64"
+	if arch == "aarch64" {
+		imageArch = "arm64"
+	} else if arch != "x86_64" {
+		return nil, fmt.Errorf("unsupported Lima architecture %q", arch)
+	}
+	memory := defaultString(cfg.Memory, "8GiB")
+	disk := defaultString(cfg.Disk, "60GiB")
+	if !limaSizePattern.MatchString(memory) {
+		return nil, fmt.Errorf("invalid Lima memory size %q", memory)
+	}
+	if !limaSizePattern.MatchString(disk) {
+		return nil, fmt.Errorf("invalid Lima disk size %q", disk)
+	}
+	if cfg.SharedDir == "" || !filepath.IsAbs(cfg.SharedDir) {
+		return nil, errors.New("VM shared directory must be absolute")
+	}
+	if mountPoint == "" || !filepath.IsAbs(mountPoint) {
+		return nil, errors.New("VM guest mount point must be absolute")
+	}
 	return renderTemplate(string(data), map[string]any{
-		"Instance":  instance(cfg),
-		"Arch":      defaultArch(cfg.Arch),
-		"CPUs":      defaultInt(cfg.CPUs, 4),
-		"Memory":    defaultString(cfg.Memory, "8GiB"),
-		"Disk":      defaultString(cfg.Disk, "60GiB"),
-		"SharedDir": cfg.SharedDir,
-		"MountHome": cfg.MountHome,
+		"Instance":   instance(cfg),
+		"Arch":       arch,
+		"ImageArch":  imageArch,
+		"CPUs":       defaultInt(cfg.CPUs, 4),
+		"Memory":     memory,
+		"Disk":       disk,
+		"SharedDir":  cfg.SharedDir,
+		"MountPoint": mountPoint,
 	})
+}
+
+// ValidateConfig checks the Lima parameters without contacting limactl. The
+// CLI uses it for dry-runs so invalid sizes and names fail before execution.
+func ValidateConfig(cfg Config) error {
+	_, err := renderLimaConfig(cfg)
+	return err
 }
 
 func defaultArch(value string) string {

@@ -80,22 +80,45 @@ claim of Linux parity.
 
 ## Phase 5 VM provider scope
 
-Lima remains the default and only automatically installable macOS VM provider;
+Lima remains the default and only provider with an automated macOS VM lifecycle;
 UTM remains a manual alternative. Docker and Podman are deliberately excluded
 from `--backend auto` because they are container runtimes with a different
 daemon, mount, network, image-supply, and lifecycle model. They may become
-explicit Phase 5 providers only after rootless operation, pinned images, dropped
+explicit providers only after rootless operation, pinned images, dropped
 capabilities, no Docker socket, controlled networking, shared-tree-only mounts,
 and state-driven cleanup are implemented and verified. See
 [ADR 0004](adr/0004-container-providers-deferred-to-phase-5.md).
 
-Phase 5 groundwork lives in `internal/platform/vm`: the Lima provider manages a
-named instance and exposes argv-only `create/start/stop/delete/shell/copy`
-operations plus a strict Lima YAML template that mounts only the shared tree.
-The host macOS binary will orchestrate a version-matched Linux guest artifact;
-the guest runs the existing Linux lifecycle and owns its own state. VM mutation
-is intentionally not enabled until [ADR 0005](adr/0005-vm-guest-artifact.md)'s
-artifact, mount, proxy, PTY/enter, and review requirements are verified.
+The Lima lifecycle lives in `internal/platform/vm`. The provider manages a named
+instance and exposes argv-only `create/start/stop/delete/shell/copy` operations.
+`limactl` runs as the workstation owner, never as root, even when `install`
+starts through sudo. The guest template mounts only the selected host shared
+tree at a fixed guest-only path and never mounts the host home.
+
+`internal/platform/vm/lifecycle.go` is the host orchestrator. It:
+
+1. verifies that `limactl` exists and that the Linux artifact is a regular
+   executable with an optional SHA-256 pin;
+2. creates or starts the instance and provisions only a synthetic guest owner;
+3. copies the artifact and a strict Linux guest config, installs them under
+   root-owned paths, and verifies the guest artifact's SHA-256 and build
+   identity against the host binary;
+4. runs `install`, `update`, or `uninstall` inside the guest with argv-only
+   `sudo` commands;
+5. proxies `enter` with a TTY and `review` with the mapped shared-tree path.
+
+Host state records the instance, synthetic guest owner, guest shared/state
+paths, artifact digest/version, and the exact Linux guest config. Uninstall
+therefore never depends on current flags; it can restore the guest artifact when
+the in-guest copy is missing and then removes the instance unless `--keep-vm`
+is set. The portable VM plan wraps these operations with rollback, launcher
+setup, verification, and state removal.
+
+The VM backend is enabled but experimental. Writable shared-tree permission
+mapping (virtiofs/9p/sshfs and Linux ACL interaction) and a controlled outbound
+proxy still require verification on real macOS 13–15 hosts, as does PTY
+behaviour through `limactl shell`. See
+[ADR 0005](adr/0005-vm-guest-artifact.md).
 
 ## Repository tree
 

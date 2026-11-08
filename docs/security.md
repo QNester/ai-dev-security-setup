@@ -48,10 +48,27 @@ Seatbelt. It does not install pf anchors or launchd services, so network policy
 is profile-only and does not provide Linux parity. Native Seatbelt remains
 deprecated.
 
+The macOS VM lifecycle runs a version-matched Linux artifact inside a disposable
+Lima guest. The artifact is checked as a regular executable, pinned by optional
+SHA-256, installed under root-owned guest paths, and compared with the host build
+identity before any guest mutation. `limactl` is executed as the workstation
+owner, not root. Host state stores the exact Linux guest config, instance name,
+artifact identity, and fixed guest paths, so uninstall does not trust current
+flags. The guest mounts only the selected shared tree at a guest-only path; the
+host home, Docker socket, and arbitrary host paths are not mounted. Before
+reusing an instance, the host inspects Lima's effective configuration and
+rejects an instance whose architecture differs, whose guest user lacks
+passwordless sudo, or that has any mount other than one writable shared-tree
+mount. `enter` and `review` accept only paths inside the selected shared tree.
+The VM path is still experimental because writable virtiofs/9p permission
+mapping and a controlled outbound proxy have not been verified on real macOS
+hosts.
+
 `doctor --fix --yes` is the only command that installs host prerequisites. On
 Linux it runs the apt package step; on macOS it installs Lima with Homebrew when
-no VM provider exists. Homebrew itself is never installed automatically because
-its official installer is an interactive vendor script requiring sudo.
+`limactl` is missing. UTM alone does not satisfy the automated VM lifecycle.
+Homebrew itself is never installed automatically because its official installer
+is an interactive vendor script requiring sudo.
 
 The atomic state writer rejects symlinks throughout the destination chain,
 group/other-writable and setgid components, and unexpected owners. Directory
@@ -74,7 +91,11 @@ inputs unless a future release supports verified mirrors or pinning.
 Linux UID filtering is best-effort because it shares the host kernel and network
 namespace. Native macOS relies on deprecated Seatbelt behavior, applies network
 policy per execution, and has no pf/launchd service; it cannot claim Linux
-parity. Use the VM backend and controlled proxy for strict isolation.
+parity. The Lima VM backend is the intended strict path, but its writable
+shared-tree permission mapping and controlled proxy still need real-host
+verification. The guest artifact, guest config, and host state are integrity
+checked; vendor installers inside the guest retain the same trust limits as the
+Linux backend.
 
 The Linux implementation has not yet been exercised end-to-end on a clean
 Ubuntu 22.04/24.04 host. Vendor installers, ACL behavior on the owner's

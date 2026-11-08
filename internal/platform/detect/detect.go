@@ -179,8 +179,12 @@ func (d Detector) inspectVM(report *Report) {
 	} else {
 		report.add(Warn, "UTM", "not found")
 	}
-	if report.Backend == "vm" && !lima && !utm {
-		report.add(Fail, "VM backend", "install Lima or UTM, or use --backend native for best-effort macOS isolation")
+	if report.Backend == "vm" && !lima {
+		if utm {
+			report.add(Fail, "VM backend", "the automated VM lifecycle requires Lima; UTM remains a manual alternative")
+		} else {
+			report.add(Fail, "VM backend", "install Lima, or use --backend native for best-effort macOS isolation")
+		}
 	}
 }
 

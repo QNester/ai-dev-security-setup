@@ -10,12 +10,14 @@ installer in this repository; the Go binary has no Bash or Python runtime.
 > macOS now implements `dscl` accounts, `chmod` ACLs, runtime sealing, launch
 > symlinks, Seatbelt `enter`, and staged `review`. Its network policy is
 > per-execution Seatbelt only; pf/launchd services are not installed yet, and
-> native macOS remains explicitly reduced and best-effort. Phase 5 has started
-> with a Lima provider foundation (create/start/stop/delete/shell/copy) and a
-> Linux guest-artifact design; VM lifecycle mutation is not enabled until that
-> artifact and the guest mount/proxy paths are verified. Linux and macOS still
-> need on-host verification before claiming full parity with the reference
-> installer.
+> native macOS remains explicitly reduced and best-effort. Phase 5 now includes
+> an experimental Lima VM lifecycle: the macOS host creates a disposable Ubuntu
+> guest, copies a version-matched Linux artifact, and proxies
+> `install`/`update`/`uninstall`/`enter`/`review` through `limactl`. VM mutation
+> is enabled but remains experimental until writable shared-tree permission
+> mapping and the controlled network proxy are verified on real macOS hosts.
+> Linux and macOS still need on-host verification before claiming full parity
+> with the reference installer.
 
 ## Target model
 
@@ -26,9 +28,9 @@ installer in this repository; the Go binary has no Bash or Python runtime.
 - Native macOS uses deprecated Seatbelt and chmod ACLs on an explicit
   best-effort basis; the native backend applies Seatbelt per execution and does
   not install a launchd/pf service yet. `--backend auto` selects the VM backend
-  on macOS. Lima is the default and only automatically installable VM provider;
-  Docker/Podman are explicit Phase 5 providers and are never selected
-  automatically.
+  on macOS. Lima is the default and the only provider with an automated
+  lifecycle; UTM remains manual. Docker/Podman are explicit Phase 5 providers
+  and are never selected automatically.
 - Launchers are symlinks to one root-owned `sandboxctl`, never shell wrappers.
 - State-driven uninstall and verification rollback are architectural requirements.
 
@@ -57,15 +59,21 @@ The project currently uses only the Go standard library. The permitted future
 ## Commands
 
 ```text
+sandboxctl version [--json]
 sandboxctl doctor [--backend native|vm|auto]
 sandboxctl doctor --fix --yes [--backend native|vm|auto]
 sandboxctl install --cli claude,opencode --backend auto --dry-run
+sandboxctl install --backend vm --linux-artifact /path/to/sandboxctl-linux-arm64 --yes
 sandboxctl update --dry-run
 sandboxctl uninstall --dry-run
 sandboxctl status
 sandboxctl review /absolute/path/to/FILE
 sandboxctl enter --tool claude --start-dir /absolute/path/to/DIR
 ```
+
+`sandboxctl version --json` reports the build version and VCS revision. The
+macOS VM lifecycle refuses to run a Linux guest artifact whose version identity
+does not match the host binary.
 
 Human output is formatted text with green success and red error lines. Long
 operations show an animated spinner with the current lifecycle step; the spinner
@@ -74,12 +82,13 @@ output. Colors can also be disabled with `NO_COLOR` or `--no-color`. `--json`
 remains an explicit opt-in for automation and turns errors into JSON on stderr.
 
 `doctor --fix --yes` installs missing prerequisites. On Linux it runs the apt
-package step; on macOS it installs Lima with Homebrew when neither Lima nor UTM
-is present. Homebrew itself is never installed automatically because its
-official installer requires an interactive vendor script and sudo. Docker and
-Podman are intentionally not treated as automatic VM providers; they remain a
-Phase 5 option. `--fix` cannot be combined with `--json`; `--fix --dry-run`
-prints the macOS Homebrew command without running it.
+package step; on macOS it installs Lima with Homebrew when `limactl` is missing.
+UTM remains a manual alternative and is not sufficient for the automated VM
+lifecycle. Homebrew itself is never installed automatically because its official
+installer requires an interactive vendor script and sudo. Docker and Podman are
+intentionally not treated as automatic VM providers; they remain a Phase 5
+option. `--fix` cannot be combined with `--json`; `--fix --dry-run` prints the
+macOS Homebrew command without running it.
 
 Common flags are `--dry-run`, `--yes`, `--json`, `--no-color`, `--verbose`,
 `--backend`, `--config`, and `--state`. Place them after the command.
@@ -113,13 +122,43 @@ sudo sandboxctl uninstall --backend native --yes
 It uses `dscl`/`dseditgroup` for accounts, `chmod` ACLs for shared access,
 Seatbelt per execution for `enter`, and staged Seatbelt review. Network
 filtering is best-effort and currently profile-only; the native backend does not
-install pf anchors or launchd services. `--backend auto` on macOS remains the
-VM path and is unavailable until Phase 5.
+install pf anchors or launchd services.
+
+Lima is the default macOS path (`--backend auto` or `--backend vm`). Build a
+matching Linux artifact first:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+  go build -trimpath -o dist/sandboxctl-linux-arm64 ./cmd/sandboxctl
+sudo sandboxctl install --cli claude,opencode --backend vm \
+  --linux-artifact "$PWD/dist/sandboxctl-linux-arm64" --yes
+```
+
+The host creates a named Lima instance, mounts only the host shared tree at a
+guest-only path, installs the Linux artifact at
+`/usr/local/libexec/sandboxctl-guest`, and saves both the host state and the
+exact Linux guest configuration. `update`, `uninstall`, `enter`, and `review`
+reuse that state. `enter` and `review` accept only paths inside the selected
+shared tree. Before reusing an instance, the host verifies Lima's effective
+configuration: one writable shared-tree mount at the guest path, the expected
+architecture, and passwordless sudo for guest lifecycle commands.
+`uninstall --keep-vm` removes the guest lifecycle but keeps the
+Lima instance for debugging. Artifact version and optional SHA-256 pinning are
+checked before any guest mutation; `--linux-artifact-sha256` accepts an expected
+digest.
+
+The VM lifecycle is experimental. In particular, writable virtiofs/9p
+permission mapping for the shared tree and a controlled outbound proxy still
+need verification on real macOS 13–15 hosts. Until then the native backend
+remains the explicit best-effort fallback and the VM backend makes no Linux
+parity claim.
 
 Doctor reports OS/architecture, privileges, init system, Bubblewrap and user
 namespaces, nftables, ACL tooling, Seatbelt's deprecated status, and Lima/UTM on
-macOS. It exits 0 when required capabilities are present, 1 when diagnostics
-fail, 2 for invalid usage, and 3 for functionality not implemented.
+macOS. The automated VM backend requires `limactl`; UTM-only hosts fail doctor
+with a manual-alternative message. It exits 0 when required capabilities are
+present, 1 when diagnostics fail, 2 for invalid usage, and 3 for functionality
+not implemented.
 
 Example Linux dry-run:
 
@@ -167,8 +206,9 @@ go run ./tests/e2e/runner --provider multipass             # local Linux
 CI runs the portable checks and builds all four targets. The Linux adapters are
 unit-tested with injected command/file primitives, but the project still needs
 Ubuntu 22.04/24.04 VM integration runs to validate real `useradd`, `setfacl`,
-`mount`, `nft`, systemd, and vendor installers. Review and the macOS backends
-remain later phases.
+`mount`, `nft`, systemd, and vendor installers. The macOS native and Lima
+backends are unit-tested with injected primitives; real Seatbelt, `dscl`, Lima
+mount, and guest lifecycle runs still need to be recorded.
 
 ## Legacy reference
 

@@ -66,8 +66,13 @@ root-owned macOS staging plus a dedicated Seatbelt profile. Phase 4 implements a
 best-effort native macOS lifecycle with `dscl`/`dseditgroup`, `chmod` ACLs,
 sealed runtime activation, symlink launchers, and per-execution Seatbelt. Native
 macOS does not yet install pf anchors or launchd services, so network protection
-is profile-only. Phase 5 keeps Lima as the default VM provider and may add
-Docker/Podman only as explicit, separately validated providers; they are never
-auto-selected. The VM provider groundwork manages a Lima guest and expects a
-version-matched Linux guest artifact; mutation remains disabled until the guest
-artifact and mount/proxy paths are verified.
+is profile-only. Phase 5 keeps Lima as the default provider with an automated VM
+lifecycle and may add Docker/Podman only as explicit, separately validated
+providers; they are never auto-selected. The macOS host now manages a disposable
+Lima guest, requires a version-matched Linux artifact (with optional SHA-256
+pinning), copies the exact Linux config into the guest, proxies lifecycle and
+interactive commands through `limactl`, and stores enough host/guest state for
+state-driven update and uninstall. The VM path remains experimental until real
+macOS runs verify writable shared-tree permissions, controlled networking, and
+PTY review/enter behaviour. UTM remains manual and does not satisfy the
+automated VM backend.

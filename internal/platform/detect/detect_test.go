@@ -77,6 +77,27 @@ func TestDarwinVMRequiresProvider(t *testing.T) {
 	}
 }
 
+func TestDarwinVMRequiresAutomatedLimaProvider(t *testing.T) {
+	detector := fakeDetector("darwin")
+	detector.LookPath = func(name string) (string, error) {
+		switch name {
+		case "limactl":
+			return "", errors.New("missing")
+		case "utmctl":
+			return "/usr/bin/utmctl", nil
+		default:
+			return "/usr/bin/" + name, nil
+		}
+	}
+	report, err := detector.Inspect("vm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Healthy() {
+		t.Fatal("UTM alone must not satisfy the automated VM lifecycle")
+	}
+}
+
 func TestRejectInvalidBackend(t *testing.T) {
 	if _, err := ResolveBackend("linux", "vm"); err == nil {
 		t.Fatal("expected backend error")

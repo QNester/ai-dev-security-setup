@@ -131,15 +131,14 @@ func fixDarwin(ctx context.Context, options Options, backend string) error {
 }
 
 func macOSVMProvider(options Options) bool {
-	for _, command := range []string{"limactl", "utmctl"} {
-		if _, err := options.LookPath(command); err == nil {
-			return true
-		}
+	// The automated lifecycle is implemented only for Lima. UTM remains a
+	// manual alternative, so doctor --fix must not treat it as sufficient.
+	if _, err := options.LookPath("limactl"); err == nil {
+		return true
 	}
 	for _, path := range []string{
 		"/opt/homebrew/bin/limactl",
 		"/usr/local/bin/limactl",
-		"/Applications/UTM.app",
 	} {
 		if _, err := os.Stat(path); err == nil {
 			return true

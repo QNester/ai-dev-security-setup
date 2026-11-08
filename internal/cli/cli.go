@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/QNester/ai-dev-security-setup/internal/bootstrap"
+	"github.com/QNester/ai-dev-security-setup/internal/buildinfo"
 	"github.com/QNester/ai-dev-security-setup/internal/config"
 	coreruntime "github.com/QNester/ai-dev-security-setup/internal/core/runtime"
 	"github.com/QNester/ai-dev-security-setup/internal/core/shared"
@@ -27,6 +28,7 @@ import (
 	"github.com/QNester/ai-dev-security-setup/internal/platform/darwin"
 	"github.com/QNester/ai-dev-security-setup/internal/platform/detect"
 	"github.com/QNester/ai-dev-security-setup/internal/platform/linux"
+	"github.com/QNester/ai-dev-security-setup/internal/platform/vm"
 	"github.com/QNester/ai-dev-security-setup/internal/runner"
 	"github.com/QNester/ai-dev-security-setup/internal/state"
 )
@@ -65,6 +67,16 @@ type commonFlags struct {
 	statePath  string
 }
 
+type vmFlags struct {
+	artifact    string
+	artifactSHA string
+	name        string
+	cpus        int
+	memory      string
+	disk        string
+	keepVM      bool
+}
+
 func New(stdout, stderr io.Writer) *App {
 	return &App{
 		Stdout: stdout, Stderr: stderr, Stdin: os.Stdin, Getenv: os.Getenv,
@@ -98,6 +110,8 @@ func (a *App) Run(ctx context.Context, argv0 string, args []string) int {
 	case "help", "-h", "--help":
 		a.printUsage()
 		return ExitOK
+	case "version", "--version":
+		err = a.runVersion(args[1:])
 	case "doctor":
 		err = a.runDoctor(ctx, args[1:])
 	case "install":
@@ -111,7 +125,7 @@ func (a *App) Run(ctx context.Context, argv0 string, args []string) int {
 	case "review":
 		err = a.runReview(ctx, args[1:])
 	case "enter":
-		err = a.runEnter(args[1:])
+		err = a.runEnter(ctx, args[1:])
 	default:
 		err = fmt.Errorf("unknown command %q", args[0])
 		return a.fail(ExitUsage, err)
@@ -141,6 +155,28 @@ func dispatchSymlink(name string, args []string) []string {
 		return append([]string{"review"}, args...)
 	}
 	return args
+}
+
+func (a *App) runVersion(args []string) error {
+	fs := newFlagSet("version")
+	var jsonOutput bool
+	fs.BoolVar(&jsonOutput, "json", false, "machine-readable JSON output")
+	if err := fs.Parse(args); err != nil {
+		return usageError(err)
+	}
+	if fs.NArg() != 0 {
+		return usageError(errors.New("version takes no positional arguments"))
+	}
+	info := buildinfo.Current()
+	if jsonOutput {
+		return writeJSON(a.Stdout, info)
+	}
+	revision := info.Revision
+	if revision == "" {
+		revision = "unknown"
+	}
+	fmt.Fprintf(a.Stdout, "sandboxctl %s (%s)\n", info.Version, revision)
+	return nil
 }
 
 func (a *App) runDoctor(ctx context.Context, args []string) error {
@@ -234,10 +270,12 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 
 func (a *App) runInstall(ctx context.Context, args []string) error {
 	var common commonFlags
+	var vmOptions vmFlags
 	var cliList, ownerUser, ownerHome, sharedDir string
 	var skipCLI bool
 	fs := newFlagSet("install")
 	addCommonFlags(fs, &common)
+	addVMInstallFlags(fs, &vmOptions)
 	fs.BoolVar(&skipCLI, "skip-cli", false, "verify and keep the existing sealed CLI runtime")
 	fs.StringVar(&cliList, "cli", "", "comma-separated CLIs: claude,kimi,pi,opencode")
 	fs.StringVar(&ownerUser, "owner-user", "", "workstation owner account")
@@ -276,12 +314,25 @@ func (a *App) runInstall(ctx context.Context, args []string) error {
 	if err != nil {
 		return usageError(err)
 	}
-	if !common.dryRun && a.Platform == "darwin" && resolvedBackend != "seatbelt" {
-		return errors.New("macOS VM lifecycle is Phase 5; use --backend native for the best-effort native backend")
+	if resolvedBackend == "vm" {
+		if vmOptions.cpus <= 0 {
+			return usageError(errors.New("--vm-cpus must be positive"))
+		}
+		if vmOptions.artifact == "" {
+			vmOptions.artifact = a.Getenv("SANDBOXCTL_LINUX_ARTIFACT")
+		}
+		if vmOptions.artifact == "" {
+			vmOptions.artifact = vm.DefaultArtifact(a.Arch)
+		}
 	}
 	if common.dryRun {
 		if err := cfg.Validate(); err != nil {
 			return err
+		}
+		if resolvedBackend == "vm" {
+			if err := vm.ValidateConfig(a.vmLimaConfig(cfg, state.VM{}, vmOptions)); err != nil {
+				return usageError(fmt.Errorf("invalid VM configuration: %w", err))
+			}
 		}
 	} else if err := cfg.ValidateSystem(a.Platform); err != nil {
 		return err
@@ -298,14 +349,83 @@ func (a *App) runInstall(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	store := state.Store{Path: cfg.StatePath}
+	if resolvedBackend == "vm" {
+		lifecycle := a.vmLifecycle(cfg, state.VM{}, vmOptions, skipCLI)
+		value := plan.VMInstall(cfg, plan.VMDeps{
+			Host: lifecycle, Launchers: backends.Launchers, Store: store,
+			Platform: a.Platform, Backend: resolvedBackend,
+		})
+		if _, err := a.executePlan(ctx, value, common.dryRun); err != nil {
+			return err
+		}
+		return a.printPlan(value, common)
+	}
 	value := plan.Install(cfg, plan.Deps{
-		Backends: backends, Store: state.Store{Path: cfg.StatePath},
+		Backends: backends, Store: store,
 		Platform: a.Platform, Backend: resolvedBackend, SkipRuntime: skipCLI,
 	})
 	if _, err := a.executePlan(ctx, value, common.dryRun); err != nil {
 		return err
 	}
 	return a.printPlan(value, common)
+}
+
+func (a *App) vmLimaConfig(cfg config.Config, record state.VM, options vmFlags) vm.Config {
+	instance := options.name
+	if instance == "" {
+		instance = record.Instance
+	}
+	if instance == "" {
+		instance = vm.DefaultInstance
+	}
+	guestShared := record.GuestSharedDir
+	if guestShared == "" {
+		guestShared = vm.GuestSharedDir
+	}
+	cpus := options.cpus
+	if cpus <= 0 {
+		cpus = record.CPUs
+	}
+	if cpus <= 0 {
+		cpus = 4
+	}
+	memory := options.memory
+	if memory == "" {
+		memory = record.Memory
+	}
+	if memory == "" {
+		memory = "8GiB"
+	}
+	disk := options.disk
+	if disk == "" {
+		disk = record.Disk
+	}
+	if disk == "" {
+		disk = "60GiB"
+	}
+	return vm.Config{
+		Instance: instance, Arch: a.Arch, CPUs: cpus,
+		Memory: memory, Disk: disk,
+		SharedDir: cfg.SharedDir, GuestSharedDir: guestShared,
+	}
+}
+
+func (a *App) vmLifecycle(cfg config.Config, record state.VM, options vmFlags, skipCLI bool) *vm.Lifecycle {
+	if options.artifact == "" {
+		options.artifact = a.Getenv("SANDBOXCTL_LINUX_ARTIFACT")
+	}
+	if options.artifact == "" {
+		options.artifact = vm.DefaultArtifact(a.Arch)
+	}
+	if record.GuestConfig.Version == 0 {
+		record.GuestConfig = vm.GuestConfig(cfg)
+	}
+	lifecycle := vm.NewLifecycle(
+		cfg, record, a.vmLimaConfig(cfg, record, options),
+		options.artifact, options.artifactSHA, buildinfo.Current(), skipCLI,
+	)
+	return lifecycle
 }
 
 func (a *App) runUpdate(ctx context.Context, args []string) error {
@@ -318,11 +438,15 @@ func (a *App) runUninstall(ctx context.Context, args []string) error {
 
 func (a *App) runStatePlan(ctx context.Context, operation string, args []string) error {
 	var common commonFlags
+	var vmOptions vmFlags
 	var skipCLI bool
 	fs := newFlagSet(operation)
 	addCommonFlags(fs, &common)
 	if operation == "update" {
 		fs.BoolVar(&skipCLI, "skip-cli", false, "verify and keep the existing sealed CLI runtime")
+		addVMUpdateFlags(fs, &vmOptions)
+	} else {
+		addVMUninstallFlags(fs, &vmOptions)
 	}
 	if err := fs.Parse(args); err != nil {
 		return usageError(err)
@@ -352,6 +476,38 @@ func (a *App) runStatePlan(ctx context.Context, operation string, args []string)
 	backends, err := a.backends()
 	if err != nil {
 		return err
+	}
+	if st.Backend == "vm" {
+		if st.VM == nil {
+			return errors.New("saved VM state is incomplete")
+		}
+		lifecycle := a.vmLifecycle(st.Config, *st.VM, vmOptions, skipCLI)
+		if err := vm.ValidateConfig(a.vmLimaConfig(st.Config, *st.VM, vmOptions)); err != nil {
+			return usageError(fmt.Errorf("invalid saved VM configuration: %w", err))
+		}
+		if operation == "uninstall" && st.VM.Version != "" {
+			// Restoring a missing guest artifact for uninstall must match the
+			// identity recorded at install time, not a later host binary.
+			lifecycle.Expected = buildinfo.Info{Version: st.VM.Version, Revision: st.VM.Revision}
+			if vmOptions.artifactSHA == "" {
+				lifecycle.ArtifactSHA256 = st.VM.ArtifactSHA256
+			}
+		}
+		vmDeps := plan.VMDeps{
+			Host: lifecycle, Launchers: backends.Launchers, HostRemoval: backends.Host,
+			Store: store, Platform: st.Platform, Backend: st.Backend,
+			Previous: st, KeepVM: vmOptions.keepVM,
+		}
+		var value plan.Plan
+		if operation == "update" {
+			value = plan.VMUpdate(st, vmDeps)
+		} else {
+			value = plan.VMUninstall(st, vmDeps)
+		}
+		if _, err := a.executePlan(ctx, value, common.dryRun); err != nil {
+			return err
+		}
+		return a.printPlan(value, common)
 	}
 	deps := plan.Deps{Backends: backends, Store: store, Platform: st.Platform, Backend: st.Backend, SkipRuntime: skipCLI}
 	var value plan.Plan
@@ -410,9 +566,15 @@ func (a *App) runStatus(args []string) error {
 		fmt.Fprintf(a.Stdout, "  %splatform  %s%s\n", ansiDim, st.Platform, ansiReset)
 		fmt.Fprintf(a.Stdout, "  %sbackend   %s%s\n", ansiDim, st.Backend, ansiReset)
 		fmt.Fprintf(a.Stdout, "  %sclis      %s%s\n", ansiDim, strings.Join(st.Runtime.CLIs, ", "), ansiReset)
+		if st.VM != nil {
+			fmt.Fprintf(a.Stdout, "  %svm        %s (%s)%s\n", ansiDim, st.VM.Instance, st.VM.Provider, ansiReset)
+		}
 	} else {
 		fmt.Fprintf(a.Stdout, "installed: platform=%s backend=%s clis=%s\n",
 			st.Platform, st.Backend, strings.Join(st.Runtime.CLIs, ","))
+		if st.VM != nil {
+			fmt.Fprintf(a.Stdout, "vm: provider=%s instance=%s\n", st.VM.Provider, st.VM.Instance)
+		}
 	}
 	return nil
 }
@@ -435,6 +597,25 @@ func (a *App) runReview(ctx context.Context, args []string) error {
 	}
 	if a.EUID != 0 {
 		return a.reexecWithSudo("review", args)
+	}
+	if store, storeErr := a.stateStore(common); storeErr == nil {
+		if st, loadErr := store.Load(); loadErr == nil {
+			if st.Platform != a.Platform {
+				return fmt.Errorf("state platform %q does not match current platform %q", st.Platform, a.Platform)
+			}
+			if st.Backend == "vm" {
+				if st.VM == nil {
+					return errors.New("saved VM state is incomplete")
+				}
+				if !containsCLI(st.Runtime.CLIs, "claude") {
+					return errors.New("review requires the claude CLI to be installed")
+				}
+				reviewCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+				defer cancel()
+				lifecycle := a.vmLifecycle(st.Config, *st.VM, vmFlags{}, false)
+				return lifecycle.Review(reviewCtx, fs.Arg(0), a.Stdout, a.Stderr)
+			}
+		}
 	}
 	cfg, clis, err := a.reviewConfig(common)
 	if err != nil {
@@ -479,7 +660,7 @@ func (a *App) runReview(ctx context.Context, args []string) error {
 	return nil
 }
 
-func (a *App) runEnter(args []string) error {
+func (a *App) runEnter(ctx context.Context, args []string) error {
 	var common commonFlags
 	var tool, startDir string
 	fs := newFlagSet("enter")
@@ -514,8 +695,25 @@ func (a *App) runEnter(args []string) error {
 	if st.Platform != a.Platform {
 		return fmt.Errorf("state platform %q does not match current platform %q", st.Platform, a.Platform)
 	}
+	if st.Backend == "vm" {
+		if st.VM == nil {
+			return errors.New("saved VM state is incomplete")
+		}
+		if !containsCLI(st.Runtime.CLIs, tool) {
+			return fmt.Errorf("%s is not installed", tool)
+		}
+		if startDir == "" {
+			if wd, err := os.Getwd(); err == nil {
+				if resolved, err := filepath.EvalSymlinks(wd); err == nil && shared.InsideShared(st.Config, resolved) {
+					startDir = wd
+				}
+			}
+		}
+		lifecycle := a.vmLifecycle(st.Config, *st.VM, vmFlags{}, false)
+		return lifecycle.Enter(ctx, tool, startDir, fs.Args(), a.Stdin, a.Stdout, a.Stderr)
+	}
 	if a.Platform == "darwin" && st.Backend != "seatbelt" {
-		return errors.New("macOS VM entry is Phase 5; use --backend native")
+		return errors.New("unsupported macOS backend in saved state")
 	}
 	if !containsCLI(st.Runtime.CLIs, tool) {
 		return fmt.Errorf("%s is not installed", tool)
@@ -539,7 +737,7 @@ func (a *App) runEnter(args []string) error {
 	if err != nil {
 		return err
 	}
-	argv, err := backends.Sandbox.Wrap(context.Background(), spec)
+	argv, err := backends.Sandbox.Wrap(ctx, spec)
 	if err != nil {
 		return err
 	}
@@ -870,6 +1068,26 @@ func newFlagSet(name string) *flag.FlagSet {
 	return fs
 }
 
+func addVMInstallFlags(fs *flag.FlagSet, value *vmFlags) {
+	fs.StringVar(&value.artifact, "linux-artifact", "", "Linux sandboxctl binary for the VM guest")
+	fs.StringVar(&value.artifactSHA, "linux-artifact-sha256", "", "expected SHA-256 of the Linux guest artifact")
+	fs.StringVar(&value.name, "vm-name", vm.DefaultInstance, "Lima instance name")
+	fs.IntVar(&value.cpus, "vm-cpus", 4, "guest CPU count")
+	fs.StringVar(&value.memory, "vm-memory", "8GiB", "guest memory")
+	fs.StringVar(&value.disk, "vm-disk", "60GiB", "guest disk size")
+}
+
+func addVMUpdateFlags(fs *flag.FlagSet, value *vmFlags) {
+	fs.StringVar(&value.artifact, "linux-artifact", "", "Linux sandboxctl binary for the VM guest")
+	fs.StringVar(&value.artifactSHA, "linux-artifact-sha256", "", "expected SHA-256 of the Linux guest artifact")
+}
+
+func addVMUninstallFlags(fs *flag.FlagSet, value *vmFlags) {
+	fs.StringVar(&value.artifact, "linux-artifact", "", "Linux sandboxctl binary for the VM guest")
+	fs.StringVar(&value.artifactSHA, "linux-artifact-sha256", "", "expected SHA-256 of the Linux guest artifact")
+	fs.BoolVar(&value.keepVM, "keep-vm", false, "keep the Lima instance after guest uninstall")
+}
+
 func addCommonFlags(fs *flag.FlagSet, common *commonFlags) {
 	if common.backend == "" {
 		common.backend = "auto"
@@ -987,6 +1205,7 @@ func (a *App) printUsage() {
 	fmt.Fprintln(a.Stdout, `Usage: sandboxctl COMMAND [OPTIONS]
 
 Commands:
+  version                print the sandboxctl build identity
   doctor                 inspect host capabilities (read-only)
   doctor --fix --yes     install missing prerequisites
   install --cli LIST     plan or install selected coding CLIs
@@ -994,10 +1213,13 @@ Commands:
   uninstall              remove integration recorded in saved state
   status                 show saved installation state
   review FILE            read-only single-file review
-  enter --tool NAME      internal Linux sandbox entry
+  enter --tool NAME      internal sandbox entry
 
 Mutating commands require root and --yes.
 Common options: --dry-run, --yes, --json, --no-color, --verbose,
                 --backend native|vm|auto, --config FILE, --state FILE
-install/update: --skip-cli keeps the existing sealed runtime.`)
+install/update: --skip-cli keeps the existing sealed runtime.
+macOS VM: --linux-artifact PATH, --linux-artifact-sha256 DIGEST,
+          --vm-name NAME, --vm-cpus N, --vm-memory SIZE, --vm-disk SIZE
+uninstall: --keep-vm keeps the Lima instance after guest cleanup.`)
 }

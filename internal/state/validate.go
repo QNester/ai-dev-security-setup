@@ -29,6 +29,7 @@ func (s State) Validate() error {
 	problems = append(problems, s.validateMounts()...)
 	problems = append(problems, s.validateBackups()...)
 	problems = append(problems, s.validatePlatformPaths()...)
+	problems = append(problems, s.validateVM()...)
 	if s.Created.User != "" && s.Created.User != s.Config.AIUser {
 		problems = append(problems, errors.New("created user does not match configured AI user"))
 	}

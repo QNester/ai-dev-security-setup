@@ -2,7 +2,10 @@
 
 ## Status
 
-Accepted, Phase 5 in progress
+Accepted, implemented experimentally. Host orchestration, artifact pinning,
+guest lifecycle proxying, and state-driven cleanup are in place. Real macOS
+verification of writable shared-tree permission mapping, the controlled proxy,
+and PTY/review behaviour is still required.
 
 ## Context
 
@@ -33,10 +36,36 @@ The guest artifact must be pinned by digest or version. A host binary must refus
 to use an artifact whose version does not match. The VM must be disposable:
 deleting it removes guest state.
 
+## Implementation
+
+The host requires `--linux-artifact` (or `SANDBOXCTL_LINUX_ARTIFACT`, falling
+back to `sandboxctl-linux-<arch>` next to the host binary). The artifact is a
+regular executable, may be pinned with `--linux-artifact-sha256`, and is copied
+to `/usr/local/libexec/sandboxctl-guest` inside the guest. The host verifies the
+guest SHA-256 and runs `sandboxctl version --json`; the build version and VCS
+revision must match the host binary.
+
+Host state records the provider, instance, synthetic guest owner, fixed guest
+paths, artifact identity, and the exact Linux guest config. The guest lifecycle
+runs as argv-only `sudo` commands through `limactl shell`; `limactl` itself runs
+as the workstation owner. The host rejects a reused instance unless Lima's
+effective configuration matches the expected architecture, enables passwordless
+sudo for guest lifecycle commands, and exposes exactly one writable shared-tree
+mount at the guest path; a newly created instance that violates this policy is
+deleted. `enter` and `review` map only paths inside the host shared tree into the
+guest. `uninstall` removes the guest lifecycle and deletes the
+instance unless `--keep-vm` is supplied. Rollback deletes a newly created
+instance and uninstalls a partially applied guest lifecycle.
+
 ## Consequences
 
-The Lima provider can be implemented and tested now, but full VM lifecycle
-remains disabled until a Linux artifact is distributed and the guest mount,
-proxy, enter/PTY, and review paths are verified on real macOS hosts. UTM remains
-an explicit alternative provider. No silent fallback to native Seatbelt is
-allowed.
+The lifecycle is enabled experimentally. Real macOS hosts must still verify:
+
+- writable shared-tree permission mapping across virtiofs/9p/sshfs and Linux
+  ACLs, including symlink and ownership behaviour;
+- a controlled outbound proxy or no-network policy;
+- PTY interaction through `limactl shell`, including `sudo` and terminal resize;
+- guest `review` output and exit status propagation.
+
+UTM remains a manual alternative and does not satisfy `doctor --backend vm`. No
+silent fallback to native Seatbelt is allowed.
