@@ -55,6 +55,9 @@ func (s Sandbox) Wrap(ctx context.Context, spec base.Spec) ([]string, error) {
 		"--cap-drop", "ALL", "--proc", "/proc", "--dev", "/dev",
 	}
 	for _, path := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64"} {
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
 		args = append(args, "--ro-bind", path, path)
 	}
 	args = append(args, "--tmpfs", "/etc", "--tmpfs", "/home", "--tmpfs", "/run", "--tmpfs", "/var")

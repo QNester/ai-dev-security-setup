@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,6 +37,9 @@ func TestInstallerEnvironmentCannotSeeOwnerHome(t *testing.T) {
 	if !strings.Contains(env, "PI_TELEMETRY=0") {
 		t.Fatalf("installer telemetry is not disabled: %s", env)
 	}
+	if !strings.Contains(env, "CODEX_NON_INTERACTIVE=1") {
+		t.Fatalf("Codex non-interactive mode is not set: %s", env)
+	}
 }
 
 func TestInstallerForRejectsUnknownCLI(t *testing.T) {
@@ -54,6 +59,74 @@ func TestPiUsesManagedInstallLayout(t *testing.T) {
 	}
 	if installer.URL != "https://pi.dev/install.sh" || installer.Shell != "/bin/sh" {
 		t.Fatalf("unexpected Pi installer: %+v", installer)
+	}
+}
+
+func TestCodexUsesStandaloneLayout(t *testing.T) {
+	paths := CandidatePaths("codex")
+	if len(paths) != 1 || paths[0] != ".local/bin/codex" {
+		t.Fatalf("unexpected Codex candidates: %v", paths)
+	}
+	installer, err := InstallerFor("codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if installer.URL != "https://chatgpt.com/codex/install.sh" || installer.Shell != "/bin/sh" {
+		t.Fatalf("unexpected Codex installer: %+v", installer)
+	}
+}
+
+func TestSecretNamesRemoveCodexAuthButKeepPackages(t *testing.T) {
+	var auth, codexDir bool
+	for _, name := range SecretNames() {
+		if name == ".codex/auth.json" {
+			auth = true
+		}
+		if name == ".codex" {
+			codexDir = true
+		}
+	}
+	if !auth {
+		t.Fatal("Codex auth.json is not excluded from the sealed runtime")
+	}
+	if codexDir {
+		t.Fatal("Codex packages directory must be preserved in the sealed runtime")
+	}
+}
+
+func TestRemoveSecretsKeepsCodexPackagesAndRejectsSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".codex", "packages", "standalone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	auth := filepath.Join(root, ".codex", "auth.json")
+	if err := os.WriteFile(auth, []byte("token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSecrets(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(auth); !os.IsNotExist(err) {
+		t.Fatalf("Codex auth.json was not removed (err=%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".codex", "packages", "standalone")); err != nil {
+		t.Fatalf("Codex packages directory was removed: %v", err)
+	}
+
+	outside := t.TempDir()
+	target := filepath.Join(outside, "auth.json")
+	if err := os.WriteFile(target, []byte("outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(linked, ".codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSecrets(linked); err == nil {
+		t.Fatal("symlinked Codex parent was accepted")
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("symlink traversal removed a file outside staging: %v", err)
 	}
 }
 

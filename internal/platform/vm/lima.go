@@ -57,6 +57,7 @@ type Config struct {
 	Disk           string
 	SharedDir      string
 	GuestSharedDir string
+	GuestOwnerUID  int
 	GuestReady     bool
 }
 
@@ -580,16 +581,26 @@ func renderLimaConfig(cfg Config) ([]byte, error) {
 	if mountPoint == "" || !filepath.IsAbs(mountPoint) {
 		return nil, errors.New("VM guest mount point must be absolute")
 	}
+	guestOwnerUID := cfg.GuestOwnerUID
+	if guestOwnerUID == 0 {
+		guestOwnerUID = DefaultGuestOwnerUID
+	}
+	if guestOwnerUID <= 0 || guestOwnerUID > 2147483647 {
+		return nil, fmt.Errorf("invalid guest owner UID %d", guestOwnerUID)
+	}
 	return renderTemplate(string(data), map[string]any{
-		"Instance":    instance(cfg),
-		"Arch":        arch,
-		"ImageURL":    imageURL,
-		"ImageDigest": imageDigest,
-		"CPUs":        defaultInt(cfg.CPUs, 4),
-		"Memory":      memory,
-		"Disk":        disk,
-		"SharedDir":   cfg.SharedDir,
-		"MountPoint":  mountPoint,
+		"Instance":       instance(cfg),
+		"Arch":           arch,
+		"ImageURL":       imageURL,
+		"ImageDigest":    imageDigest,
+		"CPUs":           defaultInt(cfg.CPUs, 4),
+		"Memory":         memory,
+		"Disk":           disk,
+		"SharedDir":      cfg.SharedDir,
+		"MountPoint":     mountPoint,
+		"GuestOwner":     GuestOwner,
+		"GuestOwnerHome": GuestOwnerHome,
+		"GuestOwnerUID":  guestOwnerUID,
 	})
 }
 

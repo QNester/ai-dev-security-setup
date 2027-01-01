@@ -15,6 +15,8 @@ const (
 	NftablesDropIn  = "/etc/systemd/system/nftables.service.d/ai-dev-isolation.conf"
 	UnitName        = "ai-dev-isolation.service"
 	UnitPath        = "/etc/systemd/system/ai-dev-isolation.service"
+	SharedUnitName  = "ai-dev-shared-alias.service"
+	SharedUnitPath  = "/etc/systemd/system/ai-dev-shared-alias.service"
 	LibexecDir      = "/usr/local/libexec"
 	LibexecPath     = "/usr/local/libexec/sandboxctl"
 	LauncherDir     = "/usr/local/bin"

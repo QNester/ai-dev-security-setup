@@ -123,6 +123,11 @@ func TestLauncherDispatch(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got=%v want=%v", got, want)
 	}
+	got = dispatchSymlink("codex-secure", []string{"--model", "gpt-5"})
+	want = []string{"enter", "--tool", "codex", "--", "--model", "gpt-5"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got=%v want=%v", got, want)
+	}
 	got = dispatchSymlink("ai-review-file", []string{"/tmp/input"})
 	want = []string{"review", "/tmp/input"}
 	if !reflect.DeepEqual(got, want) {

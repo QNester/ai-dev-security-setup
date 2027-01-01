@@ -55,6 +55,35 @@ func TestResolvePiManagedInstall(t *testing.T) {
 	}
 }
 
+func TestResolveCodexManagedInstall(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(root, ".codex", "packages", "standalone", "releases", "1.2.3-x86_64-unknown-linux-musl", "bin", "codex")
+	if err := os.MkdirAll(filepath.Dir(binary), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	current := filepath.Join(root, ".codex", "packages", "standalone", "current")
+	if err := os.Symlink(filepath.Dir(filepath.Dir(binary)), current); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, ".local", "bin", "codex")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(current, "bin", "codex"), link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := resolveRuntimeBinary(root, "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != binary {
+		t.Fatalf("resolved=%q want=%q", resolved, binary)
+	}
+}
+
 func TestResolveRuntimeBinaryRejectsSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "tool")

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Ubuntu: isolated ai-dev user + Bubblewrap launchers for selectable coding
-# CLIs (Claude Code, Kimi Code, Pi, OpenCode). Run as root; re-running is
-# supported. No credentials are embedded. Stop all ai-dev processes first.
+# CLIs (Claude Code, Kimi Code, Pi, OpenCode, Codex CLI). Run as root;
+# re-running is supported. No credentials are embedded. Stop all ai-dev
+# processes first.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -57,7 +58,7 @@ UNINSTALL=0
 ASSUME_YES=0
 MAX_REVIEW_BYTES="${MAX_REVIEW_BYTES:-1048576}"
 BACKUP_DIR=""
-SUPPORTED_CLIS="claude kimi pi opencode"
+SUPPORTED_CLIS="claude kimi pi opencode codex"
 SELECTED_CLIS=()
 declare -A REQUESTED_CLIS=()
 NODE_ROOT="$OPT_ROOT/node"
@@ -157,6 +158,7 @@ cli_canonical_name() {
         2|kimi|kimi-code)     printf '%s' kimi ;;
         3|pi)                 printf '%s' pi ;;
         4|opencode)           printf '%s' opencode ;;
+        5|codex)              printf '%s' codex ;;
         *) return 1 ;;
     esac
 }
@@ -171,7 +173,7 @@ request_cli() {
 finalize_cli_selection() {
     local tool
     SELECTED_CLIS=()
-    for tool in claude kimi pi opencode; do
+    for tool in claude kimi pi opencode codex; do
         [[ -z ${REQUESTED_CLIS[$tool]:-} ]] || SELECTED_CLIS+=("$tool")
     done
 }
@@ -197,6 +199,7 @@ prompt_cli_selection() {
     printf '  2) Kimi Code\n'
     printf '  3) Pi\n'
     printf '  4) OpenCode\n'
+    printf '  5) Codex CLI\n'
     printf 'Enter numbers or names, separated by spaces or commas [1]: '
     read -r answer || answer=""
     [[ -n $answer ]] || answer=1
@@ -518,8 +521,8 @@ usage() {
 Usage: sudo bash setup-ai-sandbox.sh [--cli LIST] [--skip-cli] [--uninstall] [--yes]
 
   --cli LIST   Comma/space-separated CLIs to install. Supported:
-               claude, kimi, pi, opencode. If omitted for an install, the
-               script asks interactively.
+               claude, kimi, pi, opencode, codex. If omitted for an install,
+               the script asks interactively.
   --skip-cli   Do not download/update CLIs; keep the installed selection.
   --uninstall  Remove system integration, ACLs and launchers (keeps user/home).
   --yes        Do not ask for confirmation. Required for non-interactive runs.
@@ -707,7 +710,7 @@ if [[ $UNINSTALL -eq 0 ]]; then
             done
         fi
         if [[ ${#REQUESTED_CLIS[@]} -eq 0 ]]; then
-            for tool in claude kimi pi opencode; do
+            for tool in claude kimi pi opencode codex; do
                 [[ -x $OPT_ROOT/bin/$tool ]] && REQUESTED_CLIS["$tool"]=1
             done
         fi
@@ -758,7 +761,7 @@ do_uninstall() {
     rm -f "$NFT_FILE" "$LIBEXEC/ai-dev-nft-apply" "$LIBEXEC/ai-sandbox-enter"
     rm -f /usr/local/bin/claude-secure /usr/local/bin/kimi-secure \
         /usr/local/bin/pi-secure /usr/local/bin/opencode-secure \
-        /usr/local/bin/ai-review-file
+        /usr/local/bin/codex-secure /usr/local/bin/ai-review-file
     # Remove v1 self-bind mounts before deleting their directories.
     for target in "$AI_HOME" "$SHARED_DIR" "$TMP_ROOT"; do
         fsroot=$(findmnt -M "$target" -n -o FSROOT 2>/dev/null || true)
@@ -1025,6 +1028,7 @@ cli_binary_path() {
                                 "$RUNTIME_HOME/.local/bin/pi") ;;
         opencode)    candidates=("$RUNTIME_HOME/.opencode/bin/opencode"
                                 "$RUNTIME_HOME/.local/bin/opencode") ;;
+        codex)       candidates=("$RUNTIME_HOME/.local/bin/codex") ;;
         *) return 1 ;;
     esac
     for candidate in "${candidates[@]}"; do
@@ -1108,7 +1112,7 @@ if [[ $SKIP_CLI -eq 0 ]]; then
     rm -rf -- "$RUNTIME_HOME"
     # Fail closed: no launcher should point at an unverified runtime while
     # installation or sealing is still in progress.
-    for tool in claude kimi pi opencode; do
+    for tool in claude kimi pi opencode codex; do
         rm -rf -- "${OPT_ROOT:?}/bin/$tool"
     done
     install -d -m 755 "$OPT_ROOT" "$OPT_ROOT/bin"
@@ -1136,6 +1140,9 @@ if [[ $SKIP_CLI -eq 0 ]]; then
                 ;;
             opencode)
                 run_as_ai "$RUNTIME_HOME" 'curl --disable --proto "=https" --proto-redir "=https" --retry 3 --connect-timeout 10 --max-time 300 -fsSL https://opencode.ai/v2/install | bash'
+                ;;
+            codex)
+                run_as_ai "$RUNTIME_HOME" 'curl --disable --proto "=https" --proto-redir "=https" --retry 3 --connect-timeout 10 --max-time 300 -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh'
                 ;;
             *)
                 die "Unsupported CLI: $tool"
@@ -1227,7 +1234,14 @@ PY
     # The runtime runs with HOME=$AI_HOME, so installer-side credentials and
     # caches are not needed and must not become world-readable.
     for secret in .ssh .gnupg .aws .config .cache .netrc .npmrc .pypirc \
-                  .git-credentials .docker .npm; do
+                  .git-credentials .docker .npm .codex/auth.json; do
+        if [[ $secret == */* ]]; then
+            parent=${secret%/*}
+            if [[ -L $STAGE/$parent || ( -e $STAGE/$parent && ! -d $STAGE/$parent ) ]]; then
+                rm -rf -- "$STAGE"
+                die "CLI installer produced unsafe $parent path"
+            fi
+        fi
         rm -rf -- "${STAGE:?}/$secret"
     done
     chown -R root:root "$STAGE"
@@ -1567,7 +1581,7 @@ RESOLV_SOURCE=$(readlink -f /etc/resolv.conf 2>/dev/null || true)
 
 [[ ${1:-} == --tool ]] || exit 64
 TOOL=${2:-}
-case "$TOOL" in claude|kimi|pi|opencode|shell|review) ;; *) exit 64 ;; esac
+case "$TOOL" in claude|kimi|pi|opencode|codex|shell|review) ;; *) exit 64 ;; esac
 shift 2
 REVIEW_FILE=""
 if [[ $TOOL == review ]]; then
@@ -1722,7 +1736,7 @@ chmod 755 "$LIBEXEC/ai-sandbox-enter"
 bash -n "$LIBEXEC/ai-sandbox-enter" \
     || die "Generated sandbox launcher is invalid"
 
-for tool in claude kimi pi opencode; do
+for tool in claude kimi pi opencode codex; do
     rm -f "/usr/local/bin/$tool-secure"
 done
 for tool in "${SELECTED_CLIS[@]}"; do
@@ -2047,7 +2061,7 @@ Remaining security limits:
   user namespaces for any local user (other binaries stay restricted).
   --uninstall removes it. Avoid disabling
   kernel.apparmor_restrict_unprivileged_userns system-wide.
-- Re-run with --cli claude,kimi,pi,opencode to change the selection, --skip-cli
+- Re-run with --cli claude,kimi,pi,opencode,codex to change the selection, --skip-cli
   to keep the current selection, or --uninstall to remove system integration
   (the user and the secrets file are kept; the generated OpenCode config is
   removed).

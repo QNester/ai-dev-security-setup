@@ -59,6 +59,8 @@ func CandidatePaths(tool string) []string {
 		return []string{".pi/agent/bin/pi", ".local/bin/pi"}
 	case "opencode":
 		return []string{".opencode/bin/opencode", ".local/bin/opencode"}
+	case "codex":
+		return []string{".local/bin/codex"}
 	default:
 		return nil
 	}
@@ -94,6 +96,8 @@ func InstallerFor(tool string) (Installer, error) {
 		return Installer{URL: "https://pi.dev/install.sh", Shell: "/bin/sh"}, nil
 	case "opencode":
 		return Installer{URL: "https://opencode.ai/v2/install", Shell: "/bin/bash"}, nil
+	case "codex":
+		return Installer{URL: "https://chatgpt.com/codex/install.sh", Shell: "/bin/sh"}, nil
 	default:
 		return Installer{}, fmt.Errorf("unsupported CLI %q", tool)
 	}
@@ -115,6 +119,9 @@ func InstallerEnv(cfg config.Config, home, nodeRoot string) []string {
 		// Pi reports install/update telemetry by default; keep vendor
 		// installers from sending metadata during the sealed-runtime build.
 		"PI_TELEMETRY=0",
+		// Codex prompts and launches the CLI interactively after installation
+		// unless this is set.
+		"CODEX_NON_INTERACTIVE=1",
 	}
 }
 
@@ -175,7 +182,52 @@ func SecretNames() []string {
 	return []string{
 		".ssh", ".gnupg", ".aws", ".config", ".cache", ".netrc", ".npmrc",
 		".pypirc", ".git-credentials", ".docker", ".npm",
+		// Codex stores its standalone runtime under .codex/packages, but
+		// login credentials live in .codex/auth.json and must not be sealed.
+		".codex/auth.json",
 	}
+}
+
+// RemoveSecrets deletes installer-created credential paths from a staged
+// runtime. Parent directories must be real directories so a nested secret
+// such as .codex/auth.json cannot be redirected through an installer-created
+// symlink while sealing as root.
+func RemoveSecrets(root string) error {
+	for _, name := range SecretNames() {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := requireRealParents(root, filepath.Dir(path)); err != nil {
+			return fmt.Errorf("remove installer secret %s: %w", name, err)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("remove installer secret %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func requireRealParents(root, dir string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path %s escapes staging root", dir)
+	}
+	current := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("parent %s is not a real directory", current)
+		}
+	}
+	return nil
 }
 
 // WritableRoots lists agent-writable locations that a runtime symlink must

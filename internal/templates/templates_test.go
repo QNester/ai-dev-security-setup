@@ -9,6 +9,7 @@ import (
 
 var templateFiles = []string{
 	"linux/ai-dev-isolation.service",
+	"linux/ai-dev-shared-alias.service",
 	"linux/ai-dev-isolation.nft",
 	"linux/nftables-dropin.conf",
 	"linux/ai-dev-bwrap.apparmor4",
@@ -38,6 +39,11 @@ func TestTemplatesRender(t *testing.T) {
 		"Arch": "aarch64", "ImageURL": "https://example.invalid/ubuntu.img", "ImageDigest": "sha256:" + strings.Repeat("a", 64),
 		"CPUs": 4, "Memory": "8GiB", "Disk": "60GiB",
 		"MountPoint": "/home/sandbox-owner/Developer",
+		"GuestOwner": "sandbox-owner", "GuestOwnerHome": "/home/sandbox-owner",
+		"GuestOwnerUID": 50000,
+		"BindfsPath":    "/usr/bin/bindfs", "UmountPath": "/usr/bin/umount",
+		"AIUser": "ai-dev", "AIGID": 999, "IsolationUnit": "ai-dev-isolation.service",
+		"SharedSource": "/srv/ai-dev-shared",
 	}
 	for _, name := range templateFiles {
 		t.Run(name, func(t *testing.T) {

@@ -170,6 +170,8 @@ func vmStateFixture(t *testing.T) (string, string) {
 	host.StatePath = filepath.Join(dir, "state.json")
 	guest := config.Default("linux", "sandbox-owner", "/home/sandbox-owner")
 	guest.AIUser = host.AIUser
+	guest.SharedMode = config.SharedModeMounted
+	guest.AIUID = 501
 	record := &state.VM{
 		Provider: "lima", Instance: "sandboxctl", OwnerUser: host.OwnerUser,
 		CPUs: 4, Memory: "8GiB", Disk: "60GiB",

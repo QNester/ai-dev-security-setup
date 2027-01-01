@@ -14,7 +14,15 @@ import (
 
 const Version = 1
 
-var SupportedCLIs = []string{"claude", "kimi", "pi", "opencode"}
+const (
+	// SharedModeManaged applies the full Linux ACL lifecycle to the shared tree.
+	SharedModeManaged = ""
+	// SharedModeMounted treats the shared tree as an externally mounted,
+	// macOS-owned directory. The VM guest does not chgrp, chmod, or setfacl it.
+	SharedModeMounted = "mounted"
+)
+
+var SupportedCLIs = []string{"claude", "kimi", "pi", "opencode", "codex"}
 
 type Config struct {
 	Version             int      `json:"version"`
@@ -24,6 +32,8 @@ type Config struct {
 	AIHome              string   `json:"ai_home"`
 	SharedDir           string   `json:"shared_dir"`
 	SharedSource        string   `json:"shared_source"`
+	SharedMode          string   `json:"shared_mode,omitempty"`
+	AIUID               int      `json:"ai_uid,omitempty"`
 	RuntimeRoot         string   `json:"runtime_root"`
 	TmpRoot             string   `json:"tmp_root"`
 	StatePath           string   `json:"state_path"`

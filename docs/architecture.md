@@ -29,7 +29,9 @@ separate orchestrator:
 4. `Runtime` downloads trusted vendor installers as the AI account with a clean
    environment, verifies the expected binaries, rejects special files,
    privilege bits, file capabilities, and writable symlink targets, copies the
-   payload into a fresh root-owned tree, and activates stable `bin/` symlinks.
+   payload into a fresh root-owned tree, removes installer credential paths
+   such as Codex's `.codex/auth.json` while retaining vendor runtime
+   directories such as `.codex/packages`, and activates stable `bin/` symlinks.
 5. `Network` renders `nftables` rules from validated spec data. `Services`
    installs the unit and nftables drop-in. `Launchers` copies the running
    `sandboxctl` binary to `/usr/local/libexec` and installs symlink launchers.
@@ -95,6 +97,19 @@ instance and exposes argv-only `create/start/stop/delete/shell/copy` operations.
 starts through sudo. The guest template mounts only the selected host shared
 tree at a fixed guest-only path and never mounts the host home.
 
+The VM guest uses a separate shared-tree flow: `shared_mode=mounted`. A macOS
+directory exposed through VirtioFS does not support the Linux ACL lifecycle
+(`chgrp`, `setfacl`, setgid inheritance). The guest therefore aligns the Linux AI
+account UID with the UID reported for the mounted tree, keeps the synthetic
+guest owner's home private, and creates the root-managed alias only after the
+sealed runtime is installed. When VirtioFS reports the tree as root-owned, the
+alias is mounted with `bindfs`, which presents the tree as owned by the AI
+account (`--mirror-only`) and forces its group; otherwise a plain bind mount is
+sufficient. `bindfs` also suppresses `chown`/`chgrp` from reaching the macOS
+tree and creates new files as the mounter. The alias check verifies that the AI account can traverse, read, and
+write the alias but cannot reach the mounted tree directly. Guest state records
+`shared_acl: mounted`; no Linux ACLs are written to the macOS directory.
+
 `internal/platform/vm/lifecycle.go` is the host orchestrator. It:
 
 1. verifies that `limactl` is present and at least version 1.0, and that the
@@ -116,10 +131,10 @@ the in-guest copy is missing and then removes the instance unless `--keep-vm`
 is set. The portable VM plan wraps these operations with rollback, launcher
 setup, verification, and state removal.
 
-The VM backend is enabled but experimental. Writable shared-tree permission
-mapping (virtiofs/9p/sshfs and Linux ACL interaction) and a controlled outbound
-proxy still require verification on real macOS 13–15 hosts, as does PTY
-behaviour through `limactl shell`. See
+The VM backend is enabled but experimental. The split shared-tree flow removes
+the unsupported Linux ACL mutation, but UID alignment across real VirtioFS,
+controlled outbound networking, and PTY behaviour through `limactl shell` still
+require verification on macOS 13–15 hosts. See
 [ADR 0005](adr/0005-vm-guest-artifact.md).
 
 ## Repository tree
@@ -132,6 +147,8 @@ internal/config/             defaults, JSON loading, validation
 internal/state/              state.json, backup, restore
 internal/plan/               install/update/uninstall plans and execution
 internal/configgen/          LiteLLM and per-installer gateway config generation
+internal/configapply/        installs a generated bundle into owner and AI locations
+internal/gateway/            managed LiteLLM process lifecycle and health checks
 internal/runner/             context-aware argv/env subprocess execution
 internal/fsx/                atomic writes and no-follow regular-file opens
 internal/core/
@@ -216,7 +233,8 @@ representation in the state schema.
 
 The Linux installation places one root-owned binary at
 `/usr/local/libexec/sandboxctl`. `claude-secure`, `kimi-secure`, `pi-secure`,
-and `opencode-secure` are symlinks to it. argv0 dispatch selects `enter`; the
+`opencode-secure`, and `codex-secure` are symlinks to it. argv0 dispatch
+selects `enter`; the
 launcher first re-executes through `sudo` for the state read, then drops to the
 AI account with `runuser` before Bubblewrap. `ai-review-file` is installed when
 Claude is selected and dispatches to `review`; it uses the same root state read

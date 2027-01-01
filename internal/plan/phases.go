@@ -167,8 +167,12 @@ func runtimeVerifyAction(cfg config.Config, backend base.RuntimeBackend) Action 
 }
 
 func sharedAction(cfg config.Config, backend base.ACLBackend) Action {
+	description := "configure shared-tree ACLs and bind alias"
+	if cfg.SharedMode == config.SharedModeMounted {
+		description = "mount the shared-tree alias without Linux ACLs"
+	}
 	return FuncAction{
-		Description:  "configure shared-tree ACLs and bind alias",
+		Description:  description,
 		ApplyFunc:    func(ctx context.Context) error { return backend.GrantShared(ctx, cfg) },
 		RollbackFunc: func(ctx context.Context) error { return backend.RevokeShared(ctx, cfg) },
 		VerifyFunc:   func(ctx context.Context) error { return backend.Verify(ctx, cfg) },
@@ -370,7 +374,11 @@ func snapshot(cfg config.Config, previous state.State, deps Deps) state.State {
 	for _, record := range records {
 		serviceRecords = append(serviceRecords, state.Service{Name: record.Name, Path: record.Path})
 	}
-	result.Shared = state.Shared{Path: cfg.SharedDir, ACL: "setfacl", Alias: cfg.SharedSource}
+	acl := "setfacl"
+	if cfg.SharedMode == config.SharedModeMounted {
+		acl = "mounted"
+	}
+	result.Shared = state.Shared{Path: cfg.SharedDir, ACL: acl, Alias: cfg.SharedSource}
 	result.Services = serviceRecords
 	result.Firewall = &state.Firewall{Type: services.FirewallType, Table: services.FirewallTable}
 	result.Mounts = []state.Mount{{

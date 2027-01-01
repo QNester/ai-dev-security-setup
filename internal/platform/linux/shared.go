@@ -23,6 +23,12 @@ import (
 type ACL struct{ Deps Deps }
 
 func (a ACL) DenyOwner(ctx context.Context, cfg config.Config) error {
+	if cfg.SharedMode == config.SharedModeMounted {
+		// The mounted VM tree already lives outside the AI home. Its parent is
+		// root-managed and not traversable by the AI user before the alias is
+		// mounted, so no POSIX ACL entries are required or supported.
+		return nil
+	}
 	if err := requireRealPath(cfg.OwnerHome); err != nil {
 		return fmt.Errorf("owner home: %w", err)
 	}
@@ -33,11 +39,33 @@ func (a ACL) DenyOwner(ctx context.Context, cfg config.Config) error {
 }
 
 func (a ACL) RevokeOwnerDeny(ctx context.Context, cfg config.Config) error {
+	if cfg.SharedMode == config.SharedModeMounted {
+		return nil
+	}
 	_, _ = a.Deps.run(ctx, "setfacl", "-x", shared.OwnerHomeDeny(cfg), cfg.OwnerHome)
 	return nil
 }
 
 func (a ACL) GrantShared(ctx context.Context, cfg config.Config) error {
+	if cfg.SharedMode == config.SharedModeMounted {
+		ownerUID, _, ok := fileOwnerIDs(cfg.SharedDir)
+		if !ok {
+			return fmt.Errorf("inspect mounted shared-tree ownership")
+		}
+		ids, err := a.Deps.LookupIDs(cfg)
+		if err != nil {
+			return err
+		}
+		if ownerUID == int(ids.User) {
+			err = a.ensureAlias(ctx, cfg)
+		} else {
+			err = a.ensureBindfsAlias(ctx, cfg, ids)
+		}
+		if err != nil {
+			return err
+		}
+		return a.verifyMounted(ctx, cfg)
+	}
 	if err := requireRealPath(cfg.SharedDir); err != nil {
 		return fmt.Errorf("shared tree: %w", err)
 	}
@@ -85,7 +113,7 @@ func (a ACL) GrantShared(ctx context.Context, cfg config.Config) error {
 	return a.ensureAlias(ctx, cfg)
 }
 
-func (a ACL) ensureAlias(ctx context.Context, cfg config.Config) error {
+func (a ACL) prepareAliasDir(ctx context.Context, cfg config.Config) error {
 	if _, err := os.Lstat(cfg.SharedSource); err == nil {
 		info, _ := os.Lstat(cfg.SharedSource)
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
@@ -103,11 +131,23 @@ func (a ACL) ensureAlias(ctx context.Context, cfg config.Config) error {
 			return err
 		}
 	}
+	// The alias may already be a bind/bindfs mount. Its root belongs to the
+	// source filesystem, where chmod is not ours to perform.
+	if a.Deps.ok(ctx, "findmnt", "-M", cfg.SharedSource) {
+		return nil
+	}
 	if err := os.MkdirAll(cfg.SharedSource, 0o750); err != nil {
 		return fmt.Errorf("create shared alias: %w", err)
 	}
 	if err := os.Chmod(cfg.SharedSource, 0o750); err != nil {
 		return fmt.Errorf("secure shared alias: %w", err)
+	}
+	return nil
+}
+
+func (a ACL) ensureAlias(ctx context.Context, cfg config.Config) error {
+	if err := a.prepareAliasDir(ctx, cfg); err != nil {
+		return err
 	}
 	mounted := a.Deps.ok(ctx, "findmnt", "-M", cfg.SharedSource)
 	if mounted {
@@ -143,7 +183,65 @@ func (a ACL) ensureAlias(ctx context.Context, cfg config.Config) error {
 	return nil
 }
 
+func (a ACL) ensureBindfsAlias(ctx context.Context, cfg config.Config, ids users.UID) error {
+	// Stop a previous unit and remove a manually mounted stale alias before
+	// systemd takes ownership of the bindfs mount.
+	_, _ = a.Deps.run(ctx, "systemctl", "disable", "--now", services.SharedUnitName)
+	if a.Deps.ok(ctx, "findmnt", "-M", cfg.SharedSource) {
+		if _, err := a.Deps.run(ctx, "umount", cfg.SharedSource); err != nil {
+			return fmt.Errorf("replace stale shared alias: %w", err)
+		}
+	}
+	if err := a.prepareAliasDir(ctx, cfg); err != nil {
+		return err
+	}
+	bindfs, err := a.Deps.lookPath("bindfs")
+	if err != nil {
+		return err
+	}
+	umount, err := a.Deps.lookPath("umount")
+	if err != nil {
+		return err
+	}
+	unit, err := renderTemplate("linux/ai-dev-shared-alias.service", map[string]any{
+		"BindfsPath":    bindfs,
+		"UmountPath":    umount,
+		"AIUser":        cfg.AIUser,
+		"AIGID":         ids.Group,
+		"SharedDir":     cfg.SharedDir,
+		"SharedSource":  cfg.SharedSource,
+		"IsolationUnit": services.UnitName,
+	})
+	if err != nil {
+		return err
+	}
+	if err := backupFile(services.BackupRoot, services.SharedUnitPath); err != nil {
+		return err
+	}
+	if err := fsx.AtomicWriteFile(services.SharedUnitPath, unit, 0o644); err != nil {
+		return fmt.Errorf("write shared alias unit: %w", err)
+	}
+	if _, err := a.Deps.run(ctx, "systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	if _, err := a.Deps.run(ctx, "systemctl", "enable", services.SharedUnitName); err != nil {
+		return fmt.Errorf("enable shared alias unit: %w", err)
+	}
+	if _, err := a.Deps.run(ctx, "systemctl", "restart", services.SharedUnitName); err != nil {
+		return fmt.Errorf("start shared alias unit: %w", err)
+	}
+	return nil
+}
+
 func (a ACL) updateFstab(cfg config.Config) error {
+	entry := strings.Join([]string{
+		cfg.SharedDir, cfg.SharedSource, "none",
+		strings.Join(shared.FstabOptions(cfg), ","), "0", "0",
+	}, " ")
+	return a.updateFstabEntry(cfg, entry)
+}
+
+func (a ACL) updateFstabEntry(cfg config.Config, entry string) error {
 	if err := backupFile(services.BackupRoot, "/etc/fstab"); err != nil {
 		return err
 	}
@@ -163,10 +261,6 @@ func (a ACL) updateFstab(cfg config.Config) error {
 		}
 		kept = append(kept, line)
 	}
-	entry := strings.Join([]string{
-		cfg.SharedDir, cfg.SharedSource, "none",
-		strings.Join(shared.FstabOptions(cfg), ","), "0", "0",
-	}, " ")
 	kept = append(kept, entry)
 	content := strings.Join(kept, "\n") + "\n"
 	if err := fsx.AtomicWriteFile("/etc/fstab", []byte(content), 0o644); err != nil {
@@ -176,6 +270,9 @@ func (a ACL) updateFstab(cfg config.Config) error {
 }
 
 func (a ACL) RevokeShared(ctx context.Context, cfg config.Config) error {
+	if cfg.SharedMode == config.SharedModeMounted {
+		return a.removeAlias(ctx, cfg)
+	}
 	var problems []error
 	sharedGID := groupID(users.SharedGroup)
 	if _, err := os.Stat(cfg.SharedDir); err == nil {
@@ -207,6 +304,7 @@ func (a ACL) RevokeShared(ctx context.Context, cfg config.Config) error {
 
 func (a ACL) removeAlias(ctx context.Context, cfg config.Config) error {
 	var problems []error
+	_, _ = a.Deps.run(ctx, "systemctl", "disable", "--now", services.SharedUnitName)
 	if a.Deps.ok(ctx, "findmnt", "-M", cfg.SharedSource) {
 		if _, err := a.Deps.run(ctx, "umount", cfg.SharedSource); err != nil {
 			problems = append(problems, fmt.Errorf("unmount shared alias: %w", err))
@@ -215,6 +313,10 @@ func (a ACL) removeAlias(ctx context.Context, cfg config.Config) error {
 	if err := a.removeFstab(cfg); err != nil {
 		problems = append(problems, err)
 	}
+	if err := os.Remove(services.SharedUnitPath); err != nil && !isNotExist(err) {
+		problems = append(problems, fmt.Errorf("remove shared alias unit: %w", err))
+	}
+	_, _ = a.Deps.run(ctx, "systemctl", "daemon-reload")
 	if info, err := os.Lstat(cfg.SharedSource); err == nil {
 		if info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 			if err := os.Remove(cfg.SharedSource); err != nil && !isNotExist(err) {
@@ -246,6 +348,9 @@ func (a ACL) removeFstab(cfg config.Config) error {
 }
 
 func (a ACL) Verify(ctx context.Context, cfg config.Config) error {
+	if cfg.SharedMode == config.SharedModeMounted {
+		return a.verifyMounted(ctx, cfg)
+	}
 	result, err := a.Deps.run(ctx, "getfacl", "-cp", cfg.OwnerHome)
 	if err != nil {
 		return fmt.Errorf("inspect owner home ACL: %w", err)
@@ -297,6 +402,54 @@ func (a ACL) Verify(ctx context.Context, cfg config.Config) error {
 	return nil
 }
 
+// verifyMounted validates the split VM flow: the macOS tree is already mounted
+// by Lima, ownership is supplied by the host filesystem, and the AI account
+// reaches it only through the root-managed bind alias.
+func (a ACL) verifyMounted(ctx context.Context, cfg config.Config) error {
+	if !a.Deps.ok(ctx, "findmnt", "-M", cfg.SharedDir) {
+		return fmt.Errorf("mounted shared tree is unavailable: %s", cfg.SharedDir)
+	}
+	if !a.Deps.ok(ctx, "findmnt", "-M", cfg.SharedSource) {
+		return fmt.Errorf("shared alias is not mounted")
+	}
+	fstype, err := a.Deps.run(ctx, "findmnt", "-n", "-M", cfg.SharedSource, "-o", "FSTYPE")
+	if err != nil {
+		return err
+	}
+	fuseAlias := strings.HasPrefix(strings.TrimSpace(fstype.Stdout), "fuse")
+	if !fuseAlias {
+		options, err := a.Deps.run(ctx, "findmnt", "-n", "-M", cfg.SharedSource, "-o", "OPTIONS")
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(options.Stdout, "nosuid") || !strings.Contains(options.Stdout, "nodev") {
+			return fmt.Errorf("shared alias is missing nosuid/nodev")
+		}
+		source, err := a.Deps.run(ctx, "findmnt", "-n", "-M", cfg.SharedSource, "-o", "SOURCE")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(source.Stdout) != cfg.SharedDir {
+			return fmt.Errorf("shared alias points to %s instead of %s", strings.TrimSpace(source.Stdout), cfg.SharedDir)
+		}
+	}
+	test, err := a.Deps.lookPath("test")
+	if err != nil {
+		return err
+	}
+	for _, flag := range []string{"-r", "-w", "-x"} {
+		if _, err := a.Deps.runAsAccount(ctx, cfg.AIUser, "", test, systemEnv(), []string{flag, cfg.SharedSource}); err != nil {
+			return fmt.Errorf("AI account cannot access the mounted shared tree: %w", err)
+		}
+	}
+	// The alias is the only path exposed to the sandbox before enter wraps it;
+	// the owner home itself must remain untraversable.
+	if _, err := a.Deps.runAsAccount(ctx, cfg.AIUser, "", test, systemEnv(), []string{"!", "-e", cfg.SharedDir}); err != nil {
+		return fmt.Errorf("AI account can reach the mounted tree without the alias: %w", err)
+	}
+	return nil
+}
+
 func requireRealPath(path string) error {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
@@ -318,6 +471,18 @@ func groupID(name string) int {
 		return -1
 	}
 	return value
+}
+
+func fileOwnerIDs(path string) (int, int, bool) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, 0, false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, false
+	}
+	return int(stat.Uid), int(stat.Gid), true
 }
 
 func fileGID(path string) int {

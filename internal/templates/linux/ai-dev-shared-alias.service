@@ -1,0 +1,14 @@
+[Unit]
+Description=sandboxctl mounted shared-tree alias
+After=local-fs.target
+RequiresMountsFor={{.SharedDir}}
+Before={{.IsolationUnit}}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={{.BindfsPath}} --create-as-mounter --chown-ignore --chgrp-ignore -o allow_other --mirror-only={{.AIUser}} --force-group={{.AIGID}} {{.SharedDir}} {{.SharedSource}}
+ExecStop=-{{.UmountPath}} -l {{.SharedSource}}
+
+[Install]
+WantedBy=multi-user.target

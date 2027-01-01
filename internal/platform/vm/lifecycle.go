@@ -16,6 +16,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/QNester/ai-dev-security-setup/internal/buildinfo"
 	"github.com/QNester/ai-dev-security-setup/internal/config"
@@ -32,6 +33,12 @@ const (
 	GuestStatePath  = "/var/lib/ai-sandbox/state.json"
 	GuestConfigPath = "/etc/ai-sandbox/config.json"
 	GuestBinaryPath = "/usr/local/libexec/sandboxctl-guest"
+
+	// DefaultGuestOwnerUID keeps the synthetic Lima login account away from
+	// ordinary macOS user IDs. DefaultMountedAIUID is the first candidate for
+	// the AI account when the mounted tree cannot supply a usable owner.
+	DefaultGuestOwnerUID = 50000
+	DefaultMountedAIUID  = 1000
 
 	guestSudo       = "/usr/bin/sudo"
 	guestID         = "/usr/bin/id"
@@ -67,6 +74,12 @@ func NewLifecycle(host config.Config, record state.VM, lima Config, artifact, ar
 	if guest.Version == 0 {
 		guest = GuestConfig(host)
 	}
+	// Records created before the split VM flow have no shared mode. They still
+	// belong to the macOS mount policy, so normalize them instead of falling
+	// back to the Linux ACL lifecycle.
+	if guest.SharedMode == "" {
+		guest.SharedMode = config.SharedModeMounted
+	}
 	value := &Lifecycle{
 		Provider:       Lima{Owner: host.OwnerUser},
 		Lima:           lima,
@@ -94,6 +107,7 @@ func GuestConfig(host config.Config) config.Config {
 	cfg.LiteLLMModels = append([]string(nil), host.LiteLLMModels...)
 	cfg.LiteLLMDefaultModel = host.LiteLLMDefaultModel
 	cfg.SharedDir = GuestSharedDir
+	cfg.SharedMode = config.SharedModeMounted
 	cfg.Backend = "auto"
 	return cfg
 }
@@ -145,6 +159,9 @@ func (l *Lifecycle) fillRecord() {
 }
 
 func (l *Lifecycle) CheckProvider(ctx context.Context) error {
+	if l.Lima.GuestOwnerUID == 0 {
+		l.Lima.GuestOwnerUID = DefaultGuestOwnerUID
+	}
 	if err := l.Provider.Available(ctx); err != nil {
 		return fmt.Errorf("Lima is unavailable: %w", err)
 	}
@@ -172,6 +189,15 @@ func (l *Lifecycle) CheckProvider(ctx context.Context) error {
 	if l.Guest.StatePath != GuestStatePath {
 		return errors.New("guest state path does not match the VM policy")
 	}
+	if l.Guest.SharedMode != config.SharedModeMounted {
+		return errors.New("guest shared mode must be mounted")
+	}
+	if l.Guest.AIUID < 0 {
+		return errors.New("guest AI UID must not be negative")
+	}
+	if l.Guest.AIUID > 0 && l.Guest.AIUID == l.Lima.GuestOwnerUID {
+		return errors.New("guest AI UID collides with the synthetic guest owner UID")
+	}
 	if l.Record.GuestOwner != "" && l.Record.GuestOwner != GuestOwner {
 		return errors.New("recorded guest owner does not match the VM policy")
 	}
@@ -191,10 +217,10 @@ func (l *Lifecycle) CheckProvider(ctx context.Context) error {
 }
 
 func (l *Lifecycle) Check(ctx context.Context) error {
-	if err := l.CheckProvider(ctx); err != nil {
+	if err := l.checkHostSharedDir(); err != nil {
 		return err
 	}
-	if err := l.checkHostSharedDir(); err != nil {
+	if err := l.CheckProvider(ctx); err != nil {
 		return err
 	}
 	if err := l.checkArtifact(); err != nil {
@@ -215,7 +241,23 @@ func (l *Lifecycle) checkHostSharedDir() error {
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 		return errors.New("the host shared tree must be a real directory")
 	}
+	if l.Lima.GuestOwnerUID == 0 {
+		l.Lima.GuestOwnerUID = DefaultGuestOwnerUID
+	}
+	if uid, ok := fileOwnerUID(info); ok {
+		for l.Lima.GuestOwnerUID == uid {
+			l.Lima.GuestOwnerUID++
+		}
+	}
 	return nil
+}
+
+func fileOwnerUID(info os.FileInfo) (int, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(stat.Uid), true
 }
 
 func (l *Lifecycle) checkArtifact() error {
@@ -252,6 +294,9 @@ func (l *Lifecycle) checkArtifact() error {
 }
 
 func (l *Lifecycle) Ensure(ctx context.Context) (bool, error) {
+	if err := l.checkHostSharedDir(); err != nil {
+		return false, err
+	}
 	if err := l.CheckProvider(ctx); err != nil {
 		return false, err
 	}
@@ -293,7 +338,84 @@ func (l *Lifecycle) ensureGuestOwner(ctx context.Context) error {
 	if _, err := l.guestOutput(ctx, []string{guestChmod, "0700", GuestOwnerHome}); err != nil {
 		return fmt.Errorf("secure guest owner home: %w", err)
 	}
-	return l.verifyGuestMount(ctx)
+	if err := l.verifyGuestMount(ctx); err != nil {
+		return err
+	}
+	return l.alignGuestUID(ctx)
+}
+
+// alignGuestUID chooses a non-root AI UID that does not collide with the Lima
+// login user or the synthetic guest owner. It no longer needs to match the
+// mounted tree owner: GrantShared uses a UID-mapping bindfs alias whenever the
+// VirtioFS owner differs from the AI UID.
+func (l *Lifecycle) alignGuestUID(ctx context.Context) error {
+	if l.Lima.GuestOwnerUID == 0 {
+		l.Lima.GuestOwnerUID = DefaultGuestOwnerUID
+	}
+	// An old or externally supplied Lima instance may still log in as the
+	// host UID. Sharing that UID with the AI account would grant the AI the
+	// instance's passwordless sudo and home, so reject it explicitly.
+	login, err := l.Provider.Output(ctx, l.Lima, ShellOptions{
+		Dir: "/", Argv: []string{guestID, "-u"},
+	})
+	if err != nil {
+		return fmt.Errorf("inspect Lima login UID: %w", err)
+	}
+	loginUID, err := strconv.Atoi(strings.TrimSpace(login.Stdout))
+	if err != nil {
+		return fmt.Errorf("parse Lima login UID %q: %w", strings.TrimSpace(login.Stdout), err)
+	}
+	owner, err := l.guestOutput(ctx, []string{guestID, "-u", GuestOwner})
+	if err != nil {
+		return fmt.Errorf("inspect synthetic guest owner UID: %w", err)
+	}
+	ownerUID, err := strconv.Atoi(strings.TrimSpace(owner.Stdout))
+	if err != nil {
+		return fmt.Errorf("parse synthetic guest owner UID %q: %w", strings.TrimSpace(owner.Stdout), err)
+	}
+	// Idempotent installs must keep the UID of an existing AI account instead
+	// of walking the free-UID range on every invocation.
+	if existing, err := l.guestOutput(ctx, []string{guestID, "-u", l.Guest.AIUser}); err == nil {
+		existingUID, err := strconv.Atoi(strings.TrimSpace(existing.Stdout))
+		if err != nil {
+			return fmt.Errorf("parse existing AI UID %q: %w", strings.TrimSpace(existing.Stdout), err)
+		}
+		if existingUID <= 0 {
+			return errors.New("existing AI account resolves to root")
+		}
+		for _, collision := range []int{loginUID, ownerUID, l.Lima.GuestOwnerUID} {
+			if existingUID == collision {
+				return fmt.Errorf("AI UID %d collides with the Lima login or guest owner account; recreate the VM", existingUID)
+			}
+		}
+		if l.Guest.AIUID > 0 && l.Guest.AIUID != existingUID {
+			return fmt.Errorf("existing AI UID %d does not match recorded UID %d; reinstall the sandbox", existingUID, l.Guest.AIUID)
+		}
+		l.Guest.AIUID = existingUID
+		l.Record.GuestConfig = l.Guest
+		return nil
+	}
+	if l.Guest.AIUID > 0 {
+		for _, collision := range []int{loginUID, ownerUID, l.Lima.GuestOwnerUID} {
+			if l.Guest.AIUID == collision {
+				return fmt.Errorf("AI UID %d collides with the Lima login or guest owner account; recreate the VM", l.Guest.AIUID)
+			}
+		}
+		return nil
+	}
+	candidate := DefaultMountedAIUID
+	for {
+		collision := candidate == loginUID || candidate == ownerUID || candidate == l.Lima.GuestOwnerUID
+		if !collision {
+			if _, err := l.guestOutput(ctx, []string{guestID, "-u", strconv.Itoa(candidate)}); err != nil {
+				break
+			}
+		}
+		candidate++
+	}
+	l.Guest.AIUID = candidate
+	l.Record.GuestConfig = l.Guest
+	return nil
 }
 
 func (l *Lifecycle) verifyGuestMount(ctx context.Context) error {

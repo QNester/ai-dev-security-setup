@@ -5,13 +5,19 @@ The script is a reference, not part of the Go implementation or runtime.
 
 ## Required behavior
 
-- Support Claude Code, Kimi Code, Pi 1.0 (`pi.dev`), and OpenCode with an
-  explicit, stable selection. Pi uses its managed installer and a sealed
-  Node.js 24 runtime; sandbox launches disable the Pi version check and install
-  telemetry. Installation and repeated runs must be idempotent.
+- Support Claude Code, Kimi Code, Pi 1.0 (`pi.dev`), OpenCode, and Codex CLI
+  with an explicit, stable selection. Pi uses its managed installer and a
+  sealed Node.js 24 runtime; sandbox launches disable the Pi version check and
+  install telemetry. Codex uses its official standalone installer in
+  non-interactive mode; its `.codex/packages` runtime is sealed while
+  `.codex/auth.json` is excluded. Installation and repeated runs must be
+  idempotent.
 - Generate gateway configs separately for each installer. The original upstream
   API key belongs only in the generated LiteLLM config; installer configs point
   at the LiteLLM gateway and read a distinct gateway key from the environment.
+- Apply generated configs to the real owner and AI account destinations and
+  manage the local LiteLLM process from `sandboxctl`. Do not require the
+  operator to copy generated files or start the gateway by hand.
 - Create a dedicated, locked, non-root AI user with a private home, a dedicated
   primary group, and only the shared-tree supplementary group. The AI user must
   not have passwordless sudo or access to the owner's home.
@@ -78,7 +84,12 @@ Lima guest, requires a version-matched Linux ELF artifact for the guest
 architecture (with optional SHA-256 pinning), uses a dated Ubuntu 24.04 image
 pinned by digest, copies the exact Linux config into the guest, proxies lifecycle
 and interactive commands through `limactl` (version 1.0 or newer), and stores
-enough host/guest state for state-driven update and uninstall. The VM path
-remains experimental until real macOS runs verify writable shared-tree
-permissions, controlled networking, and PTY review/enter behaviour. UTM remains
-manual and does not satisfy the automated VM backend.
+enough host/guest state for state-driven update and uninstall. The guest uses
+`shared_mode=mounted`: it treats the macOS tree as an external mount, aligns the
+AI UID with the UID reported by VirtioFS, and does not run `chgrp`, `setfacl`, or
+setgid inheritance on it. If VirtioFS presents the tree as root-owned, a
+root-mounted `bindfs` alias maps the on-disk owner/group to the AI UID/GID and
+does not forward ownership changes to macOS. The VM path remains experimental
+until real macOS runs verify shared-tree UID mapping, controlled networking, and
+PTY review/enter behaviour. UTM remains manual and does not satisfy the
+automated VM backend.

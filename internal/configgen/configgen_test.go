@@ -38,6 +38,7 @@ func TestGenerateAllTools(t *testing.T) {
 		"home/.pi/agent/settings.json",
 		"home/.config/opencode/opencode.json",
 		"home/.config/opencode/ai-sandbox-litellm.json",
+		"home/.codex/config.toml",
 	} {
 		if _, ok := bundle.Files[path]; !ok {
 			t.Fatalf("missing generated file %s", path)
@@ -113,6 +114,30 @@ func TestGenerateAllTools(t *testing.T) {
 	if openCode["model"] != "gateway/sonnet" {
 		t.Fatalf("unexpected OpenCode model: %v", openCode["model"])
 	}
+
+	codex := string(bundle.Files["home/.codex/config.toml"])
+	for _, want := range []string{
+		`model = "sonnet"`,
+		`model_provider = "gateway"`,
+		`model_context_window = 200000`,
+		`check_for_update_on_startup = false`,
+		`[model_providers."gateway"]`,
+		`name = "gateway"`,
+		`base_url = "http://127.0.0.1:4000/v1"`,
+		`env_key = "LITELLM_API_KEY"`,
+		`wire_api = "responses"`,
+		"[analytics]\nenabled = false",
+		"[feedback]\nenabled = false",
+	} {
+		if !strings.Contains(codex, want) {
+			t.Fatalf("Codex config missing %q:\n%s", want, codex)
+		}
+	}
+	for _, unwanted := range []string{"sk-original-upstream", "model_max_output_tokens"} {
+		if strings.Contains(codex, unwanted) {
+			t.Fatalf("Codex config unexpectedly contains %q:\n%s", unwanted, codex)
+		}
+	}
 }
 
 func TestParseModel(t *testing.T) {
@@ -143,11 +168,60 @@ func TestClaudeRejectsOpenAIProtocol(t *testing.T) {
 	}
 }
 
+func TestCodexUsesResponsesProtocol(t *testing.T) {
+	for _, protocol := range []string{"", ProtocolOpenAIResponses} {
+		spec := testSpec("codex")
+		spec.Protocol = protocol
+		bundle, err := Generate(spec)
+		if err != nil {
+			t.Fatalf("protocol %q: %v", protocol, err)
+		}
+		codex := string(bundle.Files["home/.codex/config.toml"])
+		if !strings.Contains(codex, `wire_api = "responses"`) {
+			t.Fatalf("protocol %q: Codex config does not use Responses:\n%s", protocol, codex)
+		}
+	}
+}
+
+func TestCodexRejectsNonResponsesProtocol(t *testing.T) {
+	for _, protocol := range []string{ProtocolOpenAI, ProtocolAnthropic} {
+		spec := testSpec("codex")
+		spec.Protocol = protocol
+		if _, err := Generate(spec); err == nil || !strings.Contains(err.Error(), "Responses") {
+			t.Fatalf("Codex with protocol %q was accepted: %v", protocol, err)
+		}
+	}
+}
+
+func TestCodexRejectsReservedProvider(t *testing.T) {
+	for _, provider := range []string{
+		"amazon-bedrock", "amazon-bedrock-runtime", "gcp", "openai", "ollama", "lmstudio",
+	} {
+		spec := testSpec("codex")
+		spec.Provider = provider
+		if _, err := Generate(spec); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("Codex provider %q was accepted: %v", provider, err)
+		}
+	}
+	spec := testSpec("pi")
+	spec.Provider = "openai"
+	if _, err := Generate(spec); err != nil {
+		t.Fatalf("non-Codex generation rejected a Codex-reserved provider: %v", err)
+	}
+}
+
 func TestGenerateAllUsesAnthropicForClaude(t *testing.T) {
 	spec := testSpec("all")
 	spec.Protocol = ProtocolOpenAI
-	if _, err := Generate(spec); err != nil {
+	bundle, err := Generate(spec)
+	if err != nil {
 		t.Fatalf("all-tool generation with an OpenAI protocol failed: %v", err)
+	}
+	if !strings.Contains(string(bundle.Files["home/.claude/settings.json"]), `"ANTHROPIC_BASE_URL"`) {
+		t.Fatal("Claude config was not generated")
+	}
+	if !strings.Contains(string(bundle.Files["home/.codex/config.toml"]), `wire_api = "responses"`) {
+		t.Fatal("Codex config was not adapted to Responses")
 	}
 }
 

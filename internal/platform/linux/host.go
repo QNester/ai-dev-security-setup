@@ -20,7 +20,7 @@ var requiredCommands = []string{
 	"apparmor_parser", "bash", "bwrap", "chgrp", "chmod", "curl", "env", "findmnt",
 	"getent", "getfacl", "git", "groupadd", "id", "mkdir", "mount", "nft",
 	"passwd", "pgrep", "pkill", "runuser", "setfacl", "sha256sum", "ssh-keygen",
-	"sudo", "systemctl", "tar", "umount", "useradd", "userdel", "usermod", "xz",
+	"sudo", "systemctl", "tar", "test", "umount", "useradd", "userdel", "usermod", "xz",
 }
 
 var requiredFiles = []string{
@@ -32,6 +32,11 @@ type Host struct{ Deps Deps }
 func (h Host) Prepare(ctx context.Context, cfg config.Config) (bool, error) {
 	if err := h.ensurePackages(ctx); err != nil {
 		return false, err
+	}
+	if cfg.SharedMode == config.SharedModeMounted {
+		if err := h.ensureBindfs(ctx); err != nil {
+			return false, err
+		}
 	}
 	if info, err := os.Stat("/run/systemd/system"); err != nil || !info.IsDir() {
 		return false, fmt.Errorf("a running systemd instance is required")
@@ -133,6 +138,33 @@ func (h Host) ensurePackages(ctx context.Context) error {
 	return nil
 }
 
+// ensureBindfs installs the UID-mapping FUSE view used when VirtioFS exposes
+// the macOS tree as root-owned. Native Linux installs do not need it.
+func (h Host) ensureBindfs(ctx context.Context) error {
+	if _, err := h.Deps.lookPath("bindfs"); err == nil {
+		return nil
+	}
+	apt, err := h.Deps.lookPath("apt-get")
+	if err != nil {
+		return fmt.Errorf("bindfs is unavailable and apt-get is unavailable")
+	}
+	env := []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"DEBIAN_FRONTEND=noninteractive",
+		"LANG=C.UTF-8",
+	}
+	if _, err := h.Deps.runPath(ctx, apt, env, "update"); err != nil {
+		return fmt.Errorf("apt-get update for bindfs: %w", err)
+	}
+	if _, err := h.Deps.runPath(ctx, apt, env, "install", "-y", "--no-install-recommends", "bindfs"); err != nil {
+		return fmt.Errorf("install bindfs: %w", err)
+	}
+	if _, err := h.Deps.lookPath("bindfs"); err != nil {
+		return fmt.Errorf("bindfs is still unavailable after package installation")
+	}
+	return nil
+}
+
 func packageFor(command string) string {
 	switch command {
 	case "bwrap":
@@ -163,7 +195,7 @@ func packageFor(command string) string {
 		return "libc-bin"
 	case "passwd", "groupadd", "useradd", "userdel", "usermod":
 		return "passwd"
-	case "sha256sum", "chgrp", "chmod", "id", "env", "mkdir":
+	case "sha256sum", "chgrp", "chmod", "id", "env", "mkdir", "test":
 		return "coreutils"
 	case "ssh-keygen":
 		return "openssh-client"
@@ -234,7 +266,7 @@ func (h Host) VerifyRemoved(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	paths := append(services.AllLaunchers(),
-		services.LibexecPath, services.UnitPath, services.NftablesDropIn,
+		services.LibexecPath, services.UnitPath, services.SharedUnitPath, services.NftablesDropIn,
 		services.NftFile, services.AppArmorProfile, cfg.RuntimeRoot, cfg.TmpRoot,
 	)
 	for _, path := range paths {
@@ -246,6 +278,11 @@ func (h Host) VerifyRemoved(ctx context.Context, cfg config.Config) error {
 	}
 	if h.Deps.ok(ctx, "findmnt", "-M", cfg.SharedSource) {
 		return fmt.Errorf("shared alias is still mounted: %s", cfg.SharedSource)
+	}
+	if cfg.SharedMode == config.SharedModeMounted {
+		// The mounted macOS tree was never modified with POSIX ACLs. Lima keeps
+		// it mounted until the disposable VM is deleted.
+		return nil
 	}
 	result, err := h.Deps.run(ctx, "getfacl", "-cp", cfg.OwnerHome)
 	if err == nil && hasLine(result.Stdout, "user:"+cfg.AIUser+":---") {

@@ -71,6 +71,14 @@ func (c Config) Validate() error {
 	default:
 		problems = append(problems, fmt.Errorf("unsupported backend %q", c.Backend))
 	}
+	switch c.SharedMode {
+	case SharedModeManaged, SharedModeMounted:
+	default:
+		problems = append(problems, fmt.Errorf("unsupported shared mode %q", c.SharedMode))
+	}
+	if c.AIUID < 0 {
+		problems = append(problems, errors.New("ai_uid must not be negative"))
+	}
 	if c.MaxReviewBytes <= 0 || c.MaxReviewBytes > MaxReviewBytesLimit {
 		problems = append(problems, fmt.Errorf("max_review_bytes must be between 1 and %d", MaxReviewBytesLimit))
 	}

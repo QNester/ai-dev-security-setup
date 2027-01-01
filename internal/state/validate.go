@@ -75,8 +75,12 @@ func (s State) validateShared() []error {
 		problems = append(problems, errors.New("shared path does not match config"))
 	}
 	switch {
-	case s.Platform == "linux" && s.Shared.ACL != "setfacl":
-		problems = append(problems, errors.New("linux shared ACL mechanism must be setfacl"))
+	case s.Platform == "linux" && s.Shared.ACL == "setfacl" && s.Config.SharedMode == config.SharedModeMounted:
+		problems = append(problems, errors.New("mounted shared mode must not record a setfacl lifecycle"))
+	case s.Platform == "linux" && s.Shared.ACL == "mounted" && s.Config.SharedMode != config.SharedModeMounted:
+		problems = append(problems, errors.New("linux mounted shared ACL requires shared_mode mounted"))
+	case s.Platform == "linux" && s.Shared.ACL != "setfacl" && s.Shared.ACL != "mounted":
+		problems = append(problems, errors.New("linux shared ACL mechanism must be setfacl or mounted"))
 	case s.Platform == "darwin" && s.Backend == "seatbelt" && s.Shared.ACL != "chmod":
 		problems = append(problems, errors.New("native macOS shared ACL mechanism must be chmod"))
 	case s.Platform == "darwin" && s.Backend == "vm" && s.Shared.ACL != "vm":

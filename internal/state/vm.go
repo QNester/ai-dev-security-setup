@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+
+	"github.com/QNester/ai-dev-security-setup/internal/config"
 )
 
 var (
@@ -67,6 +69,12 @@ func (s State) validateVM() []error {
 	}
 	if record.GuestConfig.AIUser != s.Config.AIUser {
 		problems = append(problems, errors.New("guest AI user does not match host configuration"))
+	}
+	if record.GuestConfig.SharedMode != "" && record.GuestConfig.SharedMode != config.SharedModeMounted {
+		problems = append(problems, errors.New("guest shared mode must be mounted"))
+	}
+	if record.GuestConfig.SharedMode == config.SharedModeMounted && record.GuestConfig.AIUID <= 0 {
+		problems = append(problems, errors.New("guest AI UID must be resolved"))
 	}
 	if record.GuestOwner != record.GuestConfig.OwnerUser {
 		problems = append(problems, errors.New("guest owner does not match guest config"))

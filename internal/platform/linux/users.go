@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -36,14 +37,18 @@ func (u Users) EnsureGroup(ctx context.Context, cfg config.Config) (bool, error)
 func (u Users) EnsureUser(ctx context.Context, cfg config.Config) (bool, error) {
 	created := false
 	if !u.Deps.ok(ctx, "id", "-u", cfg.AIUser) {
-		if _, err := u.Deps.run(ctx, "useradd",
+		args := []string{
 			"--create-home",
 			"--gid", users.PrimaryGroup(cfg),
 			"--home-dir", cfg.AIHome,
 			"--shell", "/bin/bash",
 			"--comment", "Isolated AI development user",
-			cfg.AIUser,
-		); err != nil {
+		}
+		if cfg.AIUID > 0 {
+			args = append(args, "--uid", strconv.Itoa(cfg.AIUID))
+		}
+		args = append(args, cfg.AIUser)
+		if _, err := u.Deps.run(ctx, "useradd", args...); err != nil {
 			return false, fmt.Errorf("create AI user: %w", err)
 		}
 		created = true
@@ -212,6 +217,9 @@ func (u Users) Verify(ctx context.Context, cfg config.Config) error {
 	}
 	if ids.User == 0 || ids.Group == 0 {
 		return fmt.Errorf("AI account must not use root IDs")
+	}
+	if cfg.AIUID > 0 && ids.User != uint32(cfg.AIUID) {
+		return fmt.Errorf("AI account UID %d does not match configured AI UID %d", ids.User, cfg.AIUID)
 	}
 	info, err := os.Lstat(cfg.AIHome)
 	if err != nil {

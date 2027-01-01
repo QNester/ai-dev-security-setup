@@ -21,10 +21,12 @@ import (
 	"github.com/QNester/ai-dev-security-setup/internal/bootstrap"
 	"github.com/QNester/ai-dev-security-setup/internal/buildinfo"
 	"github.com/QNester/ai-dev-security-setup/internal/config"
+	"github.com/QNester/ai-dev-security-setup/internal/configapply"
 	"github.com/QNester/ai-dev-security-setup/internal/configgen"
 	coreruntime "github.com/QNester/ai-dev-security-setup/internal/core/runtime"
 	"github.com/QNester/ai-dev-security-setup/internal/core/shared"
 	"github.com/QNester/ai-dev-security-setup/internal/fsx"
+	"github.com/QNester/ai-dev-security-setup/internal/gateway"
 	"github.com/QNester/ai-dev-security-setup/internal/plan"
 	"github.com/QNester/ai-dev-security-setup/internal/platform/base"
 	"github.com/QNester/ai-dev-security-setup/internal/platform/darwin"
@@ -128,6 +130,8 @@ func (a *App) Run(ctx context.Context, argv0 string, args []string) int {
 		err = a.runVersion(args[1:])
 	case "config":
 		err = a.runConfig(ctx, args[1:])
+	case "gateway":
+		err = a.runGateway(ctx, args[1:])
 	case "doctor":
 		err = a.runDoctor(ctx, args[1:])
 	case "install":
@@ -163,7 +167,7 @@ func dispatchSymlink(name string, args []string) []string {
 	if strings.HasSuffix(name, "-secure") {
 		tool := strings.TrimSuffix(name, "-secure")
 		switch tool {
-		case "claude", "kimi", "pi", "opencode":
+		case "claude", "kimi", "pi", "opencode", "codex":
 			return append([]string{"enter", "--tool", tool, "--"}, args...)
 		}
 	}
@@ -195,13 +199,15 @@ func (a *App) runVersion(args []string) error {
 	return nil
 }
 
-func (a *App) runConfig(_ context.Context, args []string) error {
+func (a *App) runConfig(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return usageError(errors.New("config requires the generate subcommand"))
+		return usageError(errors.New("config requires the generate or apply subcommand"))
 	}
 	switch args[0] {
 	case "generate":
 		return a.runConfigGenerate(args[1:])
+	case "apply":
+		return a.runConfigApply(ctx, args[1:])
 	case "help", "-h", "--help":
 		a.printUsage()
 		return nil
@@ -231,7 +237,7 @@ func (a *App) runConfigGenerate(args []string) error {
 		jsonOutput    bool
 	)
 	fs := newFlagSet("config generate")
-	fs.Var(&tools, "tool", "claude, kimi, pi, opencode, or all (repeatable)")
+	fs.Var(&tools, "tool", "claude, kimi, pi, opencode, codex, or all (repeatable)")
 	fs.Var(&models, "model", "ALIAS=PROVIDER/MODEL (repeatable)")
 	fs.StringVar(&apiKey, "api-key", "", "original upstream API key written to litellm/config.yaml")
 	fs.StringVar(&apiKeyFile, "api-key-file", "", "read the original upstream API key from a file")
@@ -240,7 +246,7 @@ func (a *App) runConfigGenerate(args []string) error {
 	fs.StringVar(&upstream, "upstream", "", "optional upstream api_base for LiteLLM")
 	fs.StringVar(&upstream, "upstream-base", "", "alias for --upstream")
 	fs.StringVar(&provider, "provider", "gateway", "installer provider ID")
-	fs.StringVar(&protocol, "protocol", "", "anthropic, openai, or openai-responses")
+	fs.StringVar(&protocol, "protocol", "", "anthropic, openai, or openai-responses (Codex requires openai-responses)")
 	fs.StringVar(&gatewayKeyEnv, "gateway-key-env", configgen.DefaultGatewayKeyEnv, "env var installer configs use")
 	fs.StringVar(&smallModel, "small-model", "", "Claude small/fast model alias")
 	fs.StringVar(&output, "output", "-", "output directory, or - for stdout")
@@ -256,19 +262,60 @@ func (a *App) runConfigGenerate(args []string) error {
 	if fs.NArg() != 0 {
 		return usageError(errors.New("config generate takes no positional arguments"))
 	}
+	// Missing required values are collected interactively only in a real
+	// terminal and only when JSON output is not requested. Scripts keep the
+	// strict flag-only behaviour and a predictable exit code.
+	var prompter *configPrompter
+	if a.canPromptConfig() &&
+		(len(tools) == 0 || len(models) == 0 || upstream == "" ||
+			(apiKey == "" && apiKeyFile == "")) {
+		prompter = a.configPrompter()
+	}
 	if len(tools) == 0 {
-		return usageError(errors.New("config generate requires --tool"))
-	}
-	if len(models) == 0 {
-		return usageError(errors.New("config generate requires at least one --model"))
-	}
-	parsed := make([]configgen.Model, 0, len(models))
-	for _, value := range models {
-		model, err := configgen.ParseModel(value)
+		if prompter == nil {
+			return usageError(errors.New("config generate requires --tool"))
+		}
+		selected, err := prompter.tools()
 		if err != nil {
 			return usageError(err)
 		}
-		parsed = append(parsed, model)
+		tools = selected
+	}
+	parsed := make([]configgen.Model, 0, len(models))
+	if len(models) == 0 {
+		if prompter == nil {
+			return usageError(errors.New("config generate requires at least one --model"))
+		}
+		selected, err := prompter.models()
+		if err != nil {
+			return usageError(err)
+		}
+		parsed = selected
+	} else {
+		for _, value := range models {
+			model, err := configgen.ParseModel(value)
+			if err != nil {
+				return usageError(err)
+			}
+			parsed = append(parsed, model)
+		}
+	}
+	if upstream == "" && prompter != nil {
+		value, err := prompter.apiHost(allowInsecure)
+		if err != nil {
+			return usageError(err)
+		}
+		upstream = value
+	}
+	if apiKey == "" && apiKeyFile == "" {
+		if prompter == nil {
+			return usageError(errors.New("--api-key or --api-key-file is required; the original key is written to litellm/config.yaml"))
+		}
+		key, err := prompter.apiKey()
+		if err != nil {
+			return usageError(err)
+		}
+		apiKey = key
 	}
 	originalKey, err := loadAPIKey(apiKey, apiKeyFile)
 	if err != nil {
@@ -296,6 +343,243 @@ func (a *App) runConfigGenerate(args []string) error {
 		return a.printConfigBundle(bundle, jsonOutput)
 	}
 	return a.writeConfigBundle(bundle, output, force, jsonOutput)
+}
+
+func (a *App) runConfigApply(ctx context.Context, args []string) error {
+	var common commonFlags
+	var bundleDir string
+	fs := newFlagSet("config apply")
+	addCommonFlags(fs, &common)
+	fs.StringVar(&bundleDir, "bundle", "", "generated bundle directory")
+	if err := fs.Parse(args); err != nil {
+		return usageError(err)
+	}
+	if fs.NArg() != 0 {
+		return usageError(errors.New("config apply takes no positional arguments"))
+	}
+	if bundleDir == "" {
+		return usageError(errors.New("config apply requires --bundle"))
+	}
+	if a.EUID != 0 {
+		absolute, err := filepath.Abs(bundleDir)
+		if err != nil {
+			return err
+		}
+		forwarded := append([]string{"apply"}, args...)
+		forwarded = append(forwarded, "--bundle", absolute)
+		if common.configPath != "" {
+			path, err := filepath.Abs(common.configPath)
+			if err != nil {
+				return err
+			}
+			forwarded = append(forwarded, "--config", path)
+		}
+		if common.statePath != "" {
+			path, err := filepath.Abs(common.statePath)
+			if err != nil {
+				return err
+			}
+			forwarded = append(forwarded, "--state", path)
+		}
+		return a.reexecWithSudo("config", forwarded)
+	}
+	store, err := a.stateStore(common)
+	if err != nil {
+		return err
+	}
+	saved, err := store.Load()
+	if err != nil {
+		return fmt.Errorf("config apply requires an installed sandbox: %w", err)
+	}
+	if saved.Platform != a.Platform {
+		return fmt.Errorf("state platform %q does not match current platform %q", saved.Platform, a.Platform)
+	}
+	options, err := a.configApplyOptions(saved, bundleDir, common.dryRun)
+	if err != nil {
+		return err
+	}
+	result, err := configapply.Apply(ctx, options)
+	if err != nil {
+		return err
+	}
+	if !common.dryRun {
+		gatewayOptions := gateway.Options{Config: saved.Config, Out: a.Stderr}
+		if status, inspectErr := gateway.Inspect(ctx, gatewayOptions); inspectErr == nil && status.Running {
+			if _, restartErr := gateway.Up(ctx, gateway.Options{
+				Config: saved.Config, ForceRestart: true, Out: a.Stderr,
+			}); restartErr != nil {
+				return fmt.Errorf("config applied, but the running gateway could not be restarted: %w", restartErr)
+			}
+		}
+	}
+	if common.json {
+		return writeJSON(a.Stdout, result)
+	}
+	action := "applied"
+	if result.DryRun {
+		action = "would apply"
+	}
+	fmt.Fprintf(a.Stdout, "%s %d files\n", action, len(result.Applied))
+	for _, path := range result.Applied {
+		fmt.Fprintf(a.Stdout, "  %s\n", path)
+	}
+	if result.GeneratedKey {
+		fmt.Fprintln(a.Stdout, "generated a new LiteLLM gateway key")
+	}
+	fmt.Fprintf(a.Stdout, "gateway config: %s\n", result.GatewayConfig)
+	fmt.Fprintln(a.Stdout, "next: sandboxctl gateway up")
+	return nil
+}
+
+func (a *App) configApplyOptions(saved state.State, bundleDir string, dryRun bool) (configapply.Options, error) {
+	options := configapply.Options{
+		BundleDir: bundleDir,
+		Config:    saved.Config,
+		DryRun:    dryRun,
+	}
+	if saved.Backend == "vm" {
+		if saved.VM == nil {
+			return options, errors.New("saved VM state is incomplete")
+		}
+		guestConfig := saved.VM.GuestConfig
+		if guestConfig.Version == 0 {
+			guestConfig = vm.GuestConfig(saved.Config)
+		}
+		provider := vm.Lima{Owner: saved.Config.OwnerUser, Root: a.EUID == 0, EUID: a.EUID}
+		options.Guest = &configapply.GuestOptions{
+			Config:   guestConfig,
+			Provider: provider,
+			Lima:     a.vmLimaConfig(saved.Config, *saved.VM, vmFlags{}),
+		}
+	}
+	return options, nil
+}
+
+func (a *App) runGateway(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError(errors.New("gateway requires the up, down, or status subcommand"))
+	}
+	switch args[0] {
+	case "up", "down", "status":
+		return a.runGatewayOperation(ctx, args[0], args[1:])
+	case "help", "-h", "--help":
+		a.printUsage()
+		return nil
+	default:
+		return usageError(fmt.Errorf("unknown gateway subcommand %q", args[0]))
+	}
+}
+
+func (a *App) runGatewayOperation(ctx context.Context, operation string, args []string) error {
+	var common commonFlags
+	var bundleDir, bind string
+	fs := newFlagSet("gateway " + operation)
+	addCommonFlags(fs, &common)
+	if operation == "up" {
+		fs.StringVar(&bundleDir, "bundle", "", "apply this generated bundle before starting")
+		fs.StringVar(&bind, "bind", "", "bind address for LiteLLM (for example 0.0.0.0)")
+	}
+	if err := fs.Parse(args); err != nil {
+		return usageError(err)
+	}
+	if fs.NArg() != 0 {
+		return usageError(fmt.Errorf("gateway %s takes no positional arguments", operation))
+	}
+	if bundleDir != "" && a.EUID != 0 {
+		absolute, err := filepath.Abs(bundleDir)
+		if err != nil {
+			return err
+		}
+		forwarded := append([]string{operation}, args...)
+		forwarded = append(forwarded, "--bundle", absolute)
+		if common.configPath != "" {
+			path, err := filepath.Abs(common.configPath)
+			if err != nil {
+				return err
+			}
+			forwarded = append(forwarded, "--config", path)
+		}
+		if common.statePath != "" {
+			path, err := filepath.Abs(common.statePath)
+			if err != nil {
+				return err
+			}
+			forwarded = append(forwarded, "--state", path)
+		}
+		return a.reexecWithSudo("gateway", forwarded)
+	}
+	cfg, err := a.loadConfig(common)
+	if err != nil {
+		return err
+	}
+	var savedState state.State
+	haveState := false
+	if store, storeErr := a.stateStore(common); storeErr == nil {
+		if saved, loadErr := store.Load(); loadErr == nil && saved.Platform == a.Platform {
+			cfg = saved.Config
+			savedState = saved
+			haveState = true
+		}
+	}
+	if bundleDir != "" {
+		if !haveState {
+			return errors.New("gateway up --bundle requires an installed sandbox")
+		}
+		options, err := a.configApplyOptions(savedState, bundleDir, common.dryRun)
+		if err != nil {
+			return err
+		}
+		result, err := configapply.Apply(ctx, options)
+		if err != nil {
+			return err
+		}
+		action := "applied"
+		if result.DryRun {
+			action = "would apply"
+		}
+		fmt.Fprintf(a.Stderr, "%s %d config files\n", action, len(result.Applied))
+		cfg = savedState.Config
+	}
+	options := gateway.Options{
+		Config: cfg, DryRun: common.dryRun, Out: a.Stderr,
+		ForceRestart: bundleDir != "", Bind: bind,
+	}
+	var status gateway.Status
+	switch operation {
+	case "up":
+		status, err = gateway.Up(ctx, options)
+	case "down":
+		status, err = gateway.Down(ctx, options)
+	default:
+		status, err = gateway.Inspect(ctx, options)
+	}
+	if err != nil {
+		return err
+	}
+	if common.json {
+		return writeJSON(a.Stdout, status)
+	}
+	state := "stopped"
+	switch {
+	case status.DryRun && operation == "up":
+		state = "would start"
+	case status.Started:
+		state = "started"
+	case status.Running && status.Healthy:
+		state = "running"
+	case status.Running:
+		state = "running (unhealthy)"
+	case status.Stale:
+		state = "stale pid file"
+	}
+	fmt.Fprintf(a.Stdout, "LiteLLM gateway: %s\n", status.URL)
+	fmt.Fprintf(a.Stdout, "  status: %s\n", state)
+	if status.PID > 0 {
+		fmt.Fprintf(a.Stdout, "  pid:    %d\n", status.PID)
+	}
+	fmt.Fprintf(a.Stdout, "  config: %s\n", status.ConfigPath)
+	fmt.Fprintf(a.Stdout, "  log:    %s\n", status.LogPath)
+	return nil
 }
 
 func (a *App) printConfigBundle(bundle configgen.Bundle, jsonOutput bool) error {
@@ -509,7 +793,7 @@ func (a *App) runInstall(ctx context.Context, args []string) error {
 	addCommonFlags(fs, &common)
 	addVMInstallFlags(fs, &vmOptions)
 	fs.BoolVar(&skipCLI, "skip-cli", false, "verify and keep the existing sealed CLI runtime")
-	fs.StringVar(&cliList, "cli", "", "comma-separated CLIs: claude,kimi,pi,opencode")
+	fs.StringVar(&cliList, "cli", "", "comma-separated CLIs: claude,kimi,pi,opencode,codex")
 	fs.StringVar(&ownerUser, "owner-user", "", "workstation owner account")
 	fs.StringVar(&ownerHome, "owner-home", "", "workstation owner home")
 	fs.StringVar(&sharedDir, "shared-dir", "", "shared project tree")
@@ -906,7 +1190,7 @@ func (a *App) runEnter(ctx context.Context, args []string) error {
 	var tool, startDir string
 	fs := newFlagSet("enter")
 	addCommonFlags(fs, &common)
-	fs.StringVar(&tool, "tool", "", "claude, kimi, pi, or opencode")
+	fs.StringVar(&tool, "tool", "", "claude, kimi, pi, opencode, or codex")
 	fs.StringVar(&startDir, "start-dir", "", "starting directory inside the shared tree")
 	if err := fs.Parse(args); err != nil {
 		return usageError(err)
@@ -996,6 +1280,12 @@ func (a *App) reexecWithSudo(command string, args []string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	// Do not re-enter through the argv0 launcher symlink (pi-secure,
+	// ai-review-file, ...): sudo would see the symlink name and dispatch the
+	// command a second time, leaking launcher arguments into the tool.
+	if resolved, resolveErr := filepath.EvalSymlinks(self); resolveErr == nil {
+		self = resolved
 	}
 	argv := append([]string{sudo, self, command}, args...)
 	return syscall.Exec(sudo, argv, os.Environ())
@@ -1456,6 +1746,8 @@ func (a *App) printUsage() {
 Commands:
   version                print the sandboxctl build identity
   config generate        generate LiteLLM and installer gateway configs
+  config apply           install a generated bundle into the sandbox
+  gateway up|down|status manage the local LiteLLM proxy
   doctor                 inspect host capabilities (read-only)
   doctor --fix --yes     install missing prerequisites
   install --cli LIST     plan or install selected coding CLIs
@@ -1473,5 +1765,10 @@ macOS VM: --linux-artifact PATH, --linux-artifact-sha256 DIGEST,
           --vm-name NAME, --vm-cpus N, --vm-memory SIZE, --vm-disk SIZE
 uninstall: --keep-vm keeps the Lima instance after guest cleanup.
 config generate: --tool LIST --model [ALIAS=]PROVIDER/MODEL
-                 --api-key KEY|--api-key-file FILE [--output DIR]`)
+                 --api-key KEY|--api-key-file FILE [--output DIR]
+                 missing values and an optional API host are prompted for
+                 in a terminal
+config apply: --bundle DIR (installs configs and gateway key)
+gateway: up [--bundle DIR] applies configs and starts LiteLLM in the
+         background; down stops it; status reports pid, config, log, health`)
 }

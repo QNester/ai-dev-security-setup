@@ -34,8 +34,13 @@ func (c Config) ValidateSystem(platform string) error {
 	if platform == "linux" && !strings.HasPrefix(c.SharedSource, "/srv/") {
 		return errors.New("linux shared alias must be under /srv")
 	}
-	if platform == "darwin" && !strings.HasPrefix(c.SharedSource, "/Users/Shared/") {
-		return errors.New("macOS shared alias must be under /Users/Shared")
+	if platform == "darwin" {
+		if c.SharedMode == SharedModeMounted {
+			return errors.New("mounted shared mode is only valid in the Linux guest")
+		}
+		if !strings.HasPrefix(c.SharedSource, "/Users/Shared/") {
+			return errors.New("macOS shared alias must be under /Users/Shared")
+		}
 	}
 	return nil
 }

@@ -39,6 +39,20 @@ func TestValidationRejectsUnsafePaths(t *testing.T) {
 	}
 }
 
+func TestMountedSharedModeIsLinuxOnly(t *testing.T) {
+	linux := Default("linux", "alice", "/home/alice")
+	linux.SharedMode = SharedModeMounted
+	linux.AIUID = 501
+	if err := linux.ValidateSystem("linux"); err != nil {
+		t.Fatal(err)
+	}
+	darwin := Default("darwin", "alice", "/Users/alice")
+	darwin.SharedMode = SharedModeMounted
+	if err := darwin.ValidateSystem("darwin"); err == nil {
+		t.Fatal("mounted shared mode was accepted on macOS")
+	}
+}
+
 func TestParseCLIList(t *testing.T) {
 	clis, err := ParseCLIList("claude, opencode claude")
 	if err != nil {
@@ -52,6 +66,9 @@ func TestParseCLIList(t *testing.T) {
 	}
 	if clis, err := ParseCLIList("pi"); err != nil || len(clis) != 1 || clis[0] != "pi" {
 		t.Fatalf("Pi selection failed: %v %v", clis, err)
+	}
+	if clis, err := ParseCLIList("codex"); err != nil || len(clis) != 1 || clis[0] != "codex" {
+		t.Fatalf("Codex selection failed: %v %v", clis, err)
 	}
 }
 

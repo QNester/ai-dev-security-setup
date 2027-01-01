@@ -1,5 +1,10 @@
 # Managed by sandboxctl. Keep the guest disposable and mount only the selected
 # shared tree; the host home must never be exposed by default.
+user:
+  name: {{printf "%q" .GuestOwner}}
+  uid: {{.GuestOwnerUID}}
+  home: {{printf "%q" .GuestOwnerHome}}
+  shell: /bin/bash
 cpus: {{.CPUs}}
 memory: {{.Memory}}
 disk: {{.Disk}}

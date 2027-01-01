@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -75,8 +76,17 @@ func (f *fakeProvider) Output(_ context.Context, _ Config, options ShellOptions)
 		}
 	}
 	switch {
+	case key == guestID+" -u":
+		return runner.Result{Stdout: "50000\n"}, nil
 	case strings.HasPrefix(key, guestID+" -u "):
-		return runner.Result{}, nil
+		name := strings.TrimPrefix(key, guestID+" -u ")
+		if name == "ai-dev" {
+			return runner.Result{ExitCode: 1}, errors.New("no such user")
+		}
+		if _, err := strconv.Atoi(name); err == nil {
+			return runner.Result{ExitCode: 1}, errors.New("no such UID")
+		}
+		return runner.Result{Stdout: "50000\n"}, nil
 	case strings.HasPrefix(key, guestInstall+" -d "):
 		return runner.Result{}, nil
 	case strings.HasPrefix(key, guestSha256sum+" "):
@@ -93,6 +103,7 @@ func lifecycleFixture(t *testing.T) (*Lifecycle, *fakeProvider) {
 	t.Helper()
 	host := config.Default("darwin", "alice", "/Users/alice")
 	guest := GuestConfig(host)
+	guest.AIUID = 1000
 	artifact := filepath.Join(t.TempDir(), "sandboxctl-linux-arm64")
 	if err := os.WriteFile(artifact, elfArtifact(elf.EM_AARCH64), 0o755); err != nil {
 		t.Fatal(err)
@@ -131,6 +142,9 @@ func TestLifecycleInstallUploadsArtifactAndRunsGuest(t *testing.T) {
 	if _, err := value.Ensure(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if value.Guest.AIUID != 1000 {
+		t.Fatalf("guest AI UID was not aligned: %d", value.Guest.AIUID)
+	}
 	if err := value.Install(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +179,32 @@ func TestLifecycleInstallUploadsArtifactAndRunsGuest(t *testing.T) {
 	}
 	if value.Record.Version != "test" || value.Record.Revision != "rev" {
 		t.Fatalf("record version=%q revision=%q", value.Record.Version, value.Record.Revision)
+	}
+}
+
+func TestLifecycleReusesExistingAIUID(t *testing.T) {
+	value, fake := lifecycleFixture(t)
+	value.Guest.AIUID = 0
+	value.Record.GuestConfig.AIUID = 0
+	fake.outputs[guestID+" -u "+value.Guest.AIUser] = runner.Result{Stdout: "1000\n"}
+	if _, err := value.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if value.Guest.AIUID != 1000 {
+		t.Fatalf("existing AI UID was not reused: %d", value.Guest.AIUID)
+	}
+}
+
+func TestLifecycleChoosesUnusedAIUID(t *testing.T) {
+	value, fake := lifecycleFixture(t)
+	value.Guest.AIUID = 0
+	value.Record.GuestConfig.AIUID = 0
+	fake.outputs[guestID+" -u 1000"] = runner.Result{Stdout: "1000\n"}
+	if _, err := value.Ensure(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if value.Guest.AIUID != 1001 {
+		t.Fatalf("unexpected AI UID: %d", value.Guest.AIUID)
 	}
 }
 
@@ -279,6 +319,9 @@ func TestGuestConfigUsesLinuxPolicy(t *testing.T) {
 	}
 	if guest.SharedDir != GuestSharedDir || guest.StatePath != GuestStatePath {
 		t.Fatalf("unexpected guest config: %+v", guest)
+	}
+	if guest.SharedMode != config.SharedModeMounted {
+		t.Fatalf("unexpected guest shared mode: %q", guest.SharedMode)
 	}
 	data, err := json.Marshal(guest)
 	if err != nil || !json.Valid(data) {

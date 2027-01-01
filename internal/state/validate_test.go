@@ -37,6 +37,19 @@ func TestStateValidationRejectsUnsafeResources(t *testing.T) {
 	}
 }
 
+func TestValidLinuxMountedState(t *testing.T) {
+	st := testState()
+	st.Config.SharedMode = config.SharedModeMounted
+	st.Shared.ACL = "mounted"
+	if err := st.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	st.Shared.ACL = "setfacl"
+	if err := st.Validate(); err == nil {
+		t.Fatal("setfacl state was accepted with mounted shared mode")
+	}
+}
+
 func TestValidDarwinState(t *testing.T) {
 	st := testState()
 	st.Platform = "darwin"

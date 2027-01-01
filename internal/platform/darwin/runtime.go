@@ -640,8 +640,8 @@ func sealTree(cfg config.Config, source, stage string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range coreruntime.SecretNames() {
-		_ = os.RemoveAll(filepath.Join(stage, name))
+	if err := coreruntime.RemoveSecrets(stage); err != nil {
+		return err
 	}
 	if err := chownTree(stage, 0, 0); err != nil {
 		return err
