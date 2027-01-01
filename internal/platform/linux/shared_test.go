@@ -2,7 +2,9 @@ package linux
 
 import (
 	"context"
+	"os"
 	"os/user"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,8 +33,12 @@ func TestMountedSharedModeVerifiesAliasAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Default("linux", current.Username, "/home/alice")
+	cfg := config.Default("linux", "alice", "/home/alice")
+	cfg.AIUser = current.Username
 	cfg.SharedMode = config.SharedModeMounted
+	// Model two mount paths resolving to the same directory inode.
+	cfg.SharedDir = t.TempDir()
+	cfg.SharedSource = cfg.SharedDir
 	script := &scriptedRunner{run: func(command runner.Command) (runner.Result, error) {
 		if command.Path != "/usr/bin/findmnt" {
 			return runner.Result{}, nil
@@ -42,7 +48,7 @@ func TestMountedSharedModeVerifiesAliasAccess(t *testing.T) {
 		case strings.Contains(joined, "-o OPTIONS"):
 			return runner.Result{Stdout: "rw,nosuid,nodev\n"}, nil
 		case strings.Contains(joined, "-o SOURCE"):
-			return runner.Result{Stdout: cfg.SharedDir + "\n"}, nil
+			return runner.Result{Stdout: "/dev/nvme0n1p5[" + cfg.SharedDir + "]\n"}, nil
 		default:
 			return runner.Result{}, nil
 		}
@@ -64,5 +70,20 @@ func TestMountedSharedModeVerifiesAliasAccess(t *testing.T) {
 	}
 	if !tested {
 		t.Fatalf("mounted mode did not probe AI access: %v", script.calls)
+	}
+}
+
+func TestVerifySharedAliasSourceRejectsDifferentDirectories(t *testing.T) {
+	cfg := config.Config{SharedDir: t.TempDir(), SharedSource: t.TempDir()}
+	if err := verifySharedAliasSource(cfg); err == nil {
+		t.Fatal("accepted a different directory as the bind source")
+	}
+
+	cfg.SharedSource = filepath.Join(cfg.SharedSource, "link")
+	if err := os.Symlink(cfg.SharedDir, cfg.SharedSource); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySharedAliasSource(cfg); err == nil {
+		t.Fatal("accepted a symlink as the bind source")
 	}
 }

@@ -151,11 +151,11 @@ func (a ACL) ensureAlias(ctx context.Context, cfg config.Config) error {
 	}
 	mounted := a.Deps.ok(ctx, "findmnt", "-M", cfg.SharedSource)
 	if mounted {
-		source, err := a.Deps.run(ctx, "findmnt", "-n", "-M", cfg.SharedSource, "-o", "SOURCE")
+		matches, err := sharedAliasMatches(cfg)
 		if err != nil {
-			return fmt.Errorf("inspect shared alias source: %w", err)
+			return err
 		}
-		if strings.TrimSpace(source.Stdout) != cfg.SharedDir {
+		if !matches {
 			if _, err := a.Deps.run(ctx, "umount", cfg.SharedSource); err != nil {
 				return fmt.Errorf("replace stale shared alias: %w", err)
 			}
@@ -392,12 +392,30 @@ func (a ACL) Verify(ctx context.Context, cfg config.Config) error {
 	if !strings.Contains(options.Stdout, "nosuid") || !strings.Contains(options.Stdout, "nodev") {
 		return fmt.Errorf("shared alias is missing nosuid/nodev")
 	}
-	source, err := a.Deps.run(ctx, "findmnt", "-n", "-M", cfg.SharedSource, "-o", "SOURCE")
+	return verifySharedAliasSource(cfg)
+}
+
+// A bind mount exposes the same directory inode on the same filesystem.
+// findmnt's SOURCE column can display a device and filesystem-relative path.
+func sharedAliasMatches(cfg config.Config) (bool, error) {
+	sharedDir, err := os.Lstat(cfg.SharedDir)
+	if err != nil {
+		return false, fmt.Errorf("inspect shared directory: %w", err)
+	}
+	alias, err := os.Lstat(cfg.SharedSource)
+	if err != nil {
+		return false, fmt.Errorf("inspect shared alias: %w", err)
+	}
+	return sharedDir.IsDir() && alias.IsDir() && os.SameFile(sharedDir, alias), nil
+}
+
+func verifySharedAliasSource(cfg config.Config) error {
+	matches, err := sharedAliasMatches(cfg)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(source.Stdout) != cfg.SharedDir {
-		return fmt.Errorf("shared alias points to %s instead of %s", strings.TrimSpace(source.Stdout), cfg.SharedDir)
+	if !matches {
+		return fmt.Errorf("shared alias %s does not point to %s", cfg.SharedSource, cfg.SharedDir)
 	}
 	return nil
 }
@@ -425,12 +443,8 @@ func (a ACL) verifyMounted(ctx context.Context, cfg config.Config) error {
 		if !strings.Contains(options.Stdout, "nosuid") || !strings.Contains(options.Stdout, "nodev") {
 			return fmt.Errorf("shared alias is missing nosuid/nodev")
 		}
-		source, err := a.Deps.run(ctx, "findmnt", "-n", "-M", cfg.SharedSource, "-o", "SOURCE")
-		if err != nil {
+		if err := verifySharedAliasSource(cfg); err != nil {
 			return err
-		}
-		if strings.TrimSpace(source.Stdout) != cfg.SharedDir {
-			return fmt.Errorf("shared alias points to %s instead of %s", strings.TrimSpace(source.Stdout), cfg.SharedDir)
 		}
 	}
 	test, err := a.Deps.lookPath("test")
