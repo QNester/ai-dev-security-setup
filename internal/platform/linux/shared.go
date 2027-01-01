@@ -79,8 +79,8 @@ func (a ACL) GrantShared(ctx context.Context, cfg config.Config) error {
 	if err := a.DenyOwner(ctx, cfg); err != nil {
 		return err
 	}
-	access := "-m " + strings.Join(shared.AccessEntries(cfg), ",")
-	defaults := "-d -m " + strings.Join(shared.DefaultEntries(cfg), ",")
+	access := strings.Join(shared.AccessEntries(cfg), ",")
+	defaults := strings.Join(shared.DefaultEntries(cfg), ",")
 	err = filepath.WalkDir(cfg.SharedDir, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -94,11 +94,11 @@ func (a ACL) GrantShared(ctx context.Context, cfg config.Config) error {
 		if _, err := a.Deps.run(ctx, "chgrp", users.SharedGroup, path); err != nil {
 			return fmt.Errorf("set shared group on %s: %w", path, err)
 		}
-		if _, err := a.Deps.run(ctx, "setfacl", access, path); err != nil {
+		if _, err := a.Deps.run(ctx, "setfacl", "-m", access, path); err != nil {
 			return fmt.Errorf("set access ACL on %s: %w", path, err)
 		}
 		if entry.IsDir() {
-			if _, err := a.Deps.run(ctx, "setfacl", defaults, path); err != nil {
+			if _, err := a.Deps.run(ctx, "setfacl", "-d", "-m", defaults, path); err != nil {
 				return fmt.Errorf("set default ACL on %s: %w", path, err)
 			}
 			if _, err := a.Deps.run(ctx, "chmod", "g+s", path); err != nil {
